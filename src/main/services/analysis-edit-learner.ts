@@ -400,7 +400,7 @@ async function matchAnalysisDraftMemories(
 
   const response = await createMessage(
     {
-      model: isOllama ? ollamaModel : "claude-sonnet-4-5-20250929",
+      model: isOllama ? ollamaModel : "claude-sonnet-4-6",
       max_tokens: 1024,
       messages: [
         {
