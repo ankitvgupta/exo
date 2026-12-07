@@ -4,15 +4,16 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      update_snapshots:
-        description: "Regenerate visual baselines (PNGs) and upload as artifact. Download + commit to tests/e2e/visual-regression.spec.ts-snapshots/."
-        type: boolean
-        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
+
+# Keep process output (including compiler excerpts, assertions and worker logs)
+# on the runner. A check publishes its fixed step name and exit status only.
+defaults:
+  run:
+    shell: bash .github/quiet-ci.sh {0}
 
 jobs:
   lint:
@@ -24,7 +25,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
 
       - run: npm ci
 
@@ -43,7 +43,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
 
       - run: npm ci
 
@@ -63,7 +62,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
 
       - run: npm ci
 
@@ -94,7 +92,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
 
       - run: npm ci
 
@@ -132,14 +129,9 @@ jobs:
       - name: Run tests
         run: ./scripts/run-tests.sh
 
-      - name: Upload test report
-        uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
-        with:
-          name: playwright-report
-          path: playwright-report/
-          retention-days: 14
-          if-no-files-found: ignore
+      - name: Check synthetic privacy boundaries
+        run: python3 scripts/test-mail-privacy.py
+
 
   migrations:
     name: Migration Replay
@@ -153,7 +145,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
 
       - run: npm ci
 
@@ -169,23 +160,11 @@ jobs:
       - name: Run migration replay tests
         run: npx playwright test --project=migrations
 
-      - name: Upload report
-        uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
-        with:
-          name: playwright-report-migrations
-          path: playwright-report/
-          retention-days: 14
-          if-no-files-found: ignore
 
   visual-regression:
     name: Visual Regression
     runs-on: ubuntu-latest
-    # Informational until baselines are committed. Without baselines,
-    # `toHaveScreenshot` reports "snapshot doesn't match expected" and
-    # fails. To bootstrap: run this job once with EXO_UPDATE_SNAPSHOTS=1
-    # (set via workflow_dispatch), commit the generated PNGs from the
-    # artifact, then this gate becomes real.
+    # Regenerate baselines only on a reviewed synthetic local run.
     continue-on-error: true
     # Pin the docker image version so font rendering stays stable across
     # CI runs. Bump deliberately when refreshing baselines.
@@ -203,7 +182,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
 
       - run: npm ci
 
@@ -215,38 +193,8 @@ jobs:
         # platform === linux + the screenshot project. Run only it.
         # xvfb-run is required: Electron needs a display, and the Playwright
         # docker image doesn't auto-start one (unlike Chromium-only runs).
-        # On workflow_dispatch with update_snapshots=true, regenerate the
-        # baselines instead of comparing — used to bootstrap or refresh.
-        run: |
-          UPDATE_FLAG=""
-          if [ "${{ github.event.inputs.update_snapshots }}" = "true" ]; then
-            UPDATE_FLAG="--update-snapshots"
-            echo "Bootstrap/refresh mode: regenerating baselines"
-          fi
-          xvfb-run --auto-servernum npx playwright test \
-            --project=e2e \
-            tests/e2e/visual-regression.spec.ts \
-            $UPDATE_FLAG
+        run: xvfb-run --auto-servernum npx playwright test --project=e2e tests/e2e/visual-regression.spec.ts
 
-      - name: Upload regenerated baselines (workflow_dispatch only)
-        if: ${{ github.event.inputs.update_snapshots == 'true' && !cancelled() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: visual-regression-baselines
-          path: tests/e2e/visual-regression.spec.ts-snapshots/
-          retention-days: 14
-          if-no-files-found: warn
-
-      - name: Upload screenshot diffs
-        uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: visual-regression-diffs
-          path: |
-            test-results/**/*.png
-            playwright-report/
-          retention-days: 14
-          if-no-files-found: ignore
 
   packaged-smoke:
     name: Packaged App Smoke
@@ -262,7 +210,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
 
       - run: npm ci
 
@@ -282,14 +229,6 @@ jobs:
         env:
           EXO_PACKAGED_BINARY: release/linux-unpacked/exo
 
-      - name: Upload report
-        uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
-        with:
-          name: playwright-report-packaged
-          path: playwright-report/
-          retention-days: 14
-          if-no-files-found: ignore
 
   verify-prepr-report:
     name: Verify pre-pr report
@@ -347,10 +286,8 @@ jobs:
           # exercise the real-Gmail tests. Anything other than `full`
           # (the default) fails the gate.
           MARKER_MODE=$(echo "$MARKER" | sed -n 's/.*mode=\([a-z-]*\).*/\1/p')
-          echo "Marker mode: ${MARKER_MODE:-unknown}"
-
-          if [ "$MARKER_MODE" = "quick" ]; then
-            echo "::error::Pre-PR was last run with --quick. Before merging, run a full 'npm run pre-pr' (no --quick) so the real-Gmail tests fire against the test account. Quick mode is fine for iteration but is not sufficient to merge."
+          if [ "$MARKER_MODE" != "full" ] && [ "$MARKER_MODE" != "full-sync" ]; then
+            echo "::error::Expected a full pre-PR report."
             exit 1
           fi
 
@@ -359,10 +296,9 @@ jobs:
           # itself must say PASS. Otherwise a developer could run pre-pr
           # with failures and the gate would still let it through.
           VERDICT=$(echo "$BODY" | grep -E '^\*\*Pre-PR verdict\*\*:' | head -n1 | sed -E 's|.*verdict\*\*:[[:space:]]*([A-Z]+).*|\1|')
-          echo "Pre-PR verdict in report: ${VERDICT:-unknown}"
 
           if [ "$VERDICT" != "PASS" ]; then
-            echo "::error::Pre-PR report verdict is '${VERDICT:-unknown}', not PASS. Investigate the failing phases (see the report block in this PR's body) and re-run 'npm run pre-pr' once it's clean."
+            echo "::error::Expected a passing pre-PR verdict."
             exit 1
           fi
 
