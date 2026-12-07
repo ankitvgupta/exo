@@ -7,9 +7,10 @@ export const DEMO_INBOX_EMAILS = [
     to: "recipient@example.invalid",
     date: "2025-01-01T12:00:00Z",
     body: "Synthetic runtime receipt for Indigo Paper Lab.",
+    snippet: "Synthetic runtime receipt.",
     labelIds: ["INBOX"],
   },
 ];
-export const DEMO_STYLE_SEED_EMAILS = [];
-export const DEMO_EXPECTED_ANALYSIS = {};
-export const DEMO_DRAFT_RESPONSES = {};
+export const DEMO_STYLE_SEED_EMAILS: typeof DEMO_INBOX_EMAILS = [];
+export const DEMO_EXPECTED_ANALYSIS: Record<string, { needsReply: boolean; reason: string }> = {};
+export const DEMO_DRAFT_RESPONSES: Record<string, string> = {};

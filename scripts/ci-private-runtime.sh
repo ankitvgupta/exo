@@ -4,7 +4,7 @@ set -euo pipefail
 case "${1:-}" in
   prepare-demo)
     fixture=tests/fixtures/privacy-runtime-inbox.ts
-    expected=60f38becdb1297aeb06a2a2b5d59d10c83a0967a
+    expected=9d69903a0daabfc76559bae2fae8fd93fb5859c2
     [[ "${GITHUB_ACTIONS:-}" == true && "$(git hash-object "$fixture")" == "$expected" ]]
     grep -Fxq "$expected $fixture" .synthetic-fixtures
     cp -- "$fixture" src/main/demo/fake-inbox.ts
