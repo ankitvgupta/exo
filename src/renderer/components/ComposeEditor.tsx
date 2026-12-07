@@ -754,6 +754,9 @@ export function ComposeEditor({
     autofocus: autoFocus ? "end" : false,
     editorProps: {
       attributes: {
+        role: "textbox",
+        "aria-label": "Message body",
+        "aria-multiline": "true",
         class: "prose prose-sm max-w-none focus:outline-none min-h-[100px] p-3",
       },
       // Handle paste and drop of images
