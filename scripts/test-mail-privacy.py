@@ -61,6 +61,32 @@ class PrivacyTest(unittest.TestCase):
         self.guard(1, "push", "origin", stdin=f"local {tip} remote {'0' * 40}\n")
         self.guard(1, "range", self.base, tip)
 
+    def test_new_push_uses_actual_destination(self):
+        destination = str(self.root / "receiver.git")
+        self.git("clone", "--bare", ".", destination)
+        self.git("remote", "add", "source", str(self.root))
+        self.git("remote", "set-url", "--push", "source", destination)
+        self.git("tag", "-a", "example", "-m", "synthetic tag")
+        (self.root / "scripts").mkdir()
+        shutil.copyfile(ROOT / "scripts/mail-privacy.py", self.root / "scripts/mail-privacy.py")
+        def push(ref, url=destination, expected=0):
+            oid = self.git("rev-parse", ref)
+            result = self.invoke("sh", ROOT / ".githooks/pre-push", "source", url,
+                                 stdin=f"local {oid} remote {'0' * 40}\n")
+            self.assertEqual(result.returncode, expected)
+            self.assertNotIn(CANARY, result.stdout + result.stderr)
+        push("example")
+        self.git("init", "--bare", "empty.git")
+        push("HEAD", str(self.root / "empty.git"), 1)
+        self.write(".dev-data/test.txt", CANARY)
+        self.git("add", "-f", ".dev-data/test.txt")
+        self.git("commit", "-qm", "private intermediate")
+        self.git("rm", ".dev-data/test.txt")
+        self.git("commit", "-qm", "clean tip")
+        self.git("update-ref", "refs/remotes/source/main", self.git("rev-parse", "HEAD"))
+        self.git("symbolic-ref", "refs/remotes/source/HEAD", "refs/remotes/source/main")
+        push("HEAD", expected=1)
+
     def test_index_not_worktree_and_reviewed_fixture(self):
         name = "tests/fixtures/example.json"
         mail = json.dumps({"threadId": "invented", "snippet": CANARY})
@@ -105,6 +131,7 @@ class PrivacyTest(unittest.TestCase):
         self.write("bin/npx", f"#!/bin/sh\necho {CANARY} >&2\nexit 1\n").chmod(0o755)
         self.write("bin/gh", """#!/bin/sh
 case "$*" in
+  'pr view --json url,isCrossRepository,headRefName,headRefOid,baseRefName,state') cat fork-pr ;;
   'pr view --json number --jq .number') echo 1 ;;
   'pr view 1 --json body --jq .body') if test -f old-body; then cat old-body; else echo 'Authored description'; fi ;;
   'pr edit 1 --body-file -') cat > mock-body ;;
@@ -127,7 +154,8 @@ esac
             self.assertIn("**Pre-PR verdict**: FAIL", content)
             self.assertIn("real-gmail:cached", content)
         self.write("bin/npx", f"#!/bin/sh\necho {CANARY}\n")
-        self.write("old-body", "Authored description  \n\n<!-- PRE-PR-REPORT-START SHA=baaa123 mode=full -->\n"
+        self.write("old-body", "Authored description  \n\nPlain PRE-PR-REPORT-START reference.\n"
+                   "<!-- PRE-PR-REPORT-START SHA=baaa123 mode=full -->\n"
                    + CANARY + "\n<!-- PRE-PR-REPORT-END -->\n\nAuthored footer\n")
         result = self.invoke("node", "scripts/pre-pr.mjs")
         self.assertEqual(result.returncode, 0)
@@ -148,6 +176,16 @@ esac
             self.assertNotIn(CANARY, result.stdout + result.stderr)
             self.assertEqual((self.root / "mock-body").read_text(), "not-written")
             self.assertEqual((self.root / "mock-comment").read_text(), "not-written")
+
+        branch = "capy/exo-7-publication-review"
+        self.git("switch", "-qc", branch)
+        pr = {"url": "https://github.com/ankitvgupta/exo/pull/42", "state": "OPEN",
+              "baseRefName": "main", "headRefName": branch, "headRefOid": self.base}
+        self.write("old-body", "Authored prose")
+        for fork, code in [(False, 1), (True, 0)]:
+            self.write("fork-pr", json.dumps(dict(pr, isCrossRepository=fork)))
+            result = self.invoke("node", "scripts/pre-pr.mjs", "--application-fork")
+            self.assertEqual(result.returncode, code)
     def test_reserved_branch_never_runs_application_prepr(self):
         self.git("switch", "-qc", "capy/exo-7-publication-review")
         head = self.git("rev-parse", "HEAD")

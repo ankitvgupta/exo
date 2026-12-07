@@ -1,2 +1,2 @@
 #!/bin/sh
-exec python3 scripts/mail-privacy.py push "$1"
+exec python3 scripts/mail-privacy.py push "$2"

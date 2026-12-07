@@ -1,4 +1,4 @@
-# Offline Git and test-report publication guard
+# Git and test-report publication guard
 
 This patch is reviewable without credentials, a mailbox or a model. Run
 `python3 scripts/test-mail-privacy.py` for the synthetic integration checks.
@@ -14,6 +14,13 @@ changed protected fixtures need an explicit `<blob-id> <path>` entry in a
 staged `.synthetic-fixtures` manifest after review of their synthetic origin;
 never bulk-attest unknown data. The PR backstop is after upload, not a
 substitute for the local pre-push check.
+
+For a new destination ref, Git supplies no previous commit. The hook queries
+only `HEAD` at the actual push URL (not the fetch URL or a cached tracking ref)
+and requires that commit to exist locally. Empty, unreadable and unknown
+destinations fail closed. Existing refs use the old object from Git's push
+negotiation. Tags must peel to commits; tag messages, like commit messages,
+are outside the path/blob check.
 
 The local pre-PR report, automation section in the PR description and
 automation comment use one generated phase/exit/duration summary. No
@@ -55,3 +62,11 @@ On this branch, `npm run pre-pr` checks the canonical repository’s public
 receipt before loading dotenv or starting any application phase. A missing,
 revoked or stale receipt is an error, not a reason to fall back to the live
 workflow. This post-open check only consumes the receipt; it cannot create it.
+
+A fork using the same reserved branch name can explicitly run the ordinary
+application lane with `npm run pre-pr -- --application-fork`. This requires
+`gh pr view` to confirm the current commit on an open cross-repository PR to
+the canonical main branch. A receipt failure never triggers this fallback.
+Failed application phases report the phase and exit code. Re-run the named
+phase in a private environment for diagnostics; raw child logs are deliberately
+not collected by this publisher.

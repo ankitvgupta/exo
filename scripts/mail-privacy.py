@@ -110,14 +110,24 @@ def main(args: list[str]) -> None:
     elif len(args) == 3 and args[0] == "range":
         commits(args[1], args[2])
     elif len(args) == 2 and args[0] == "push":
+        destination_head = None
         for line in sys.stdin:
             _, tip, _, base = line.split()
             if set(tip) == {"0"}:
                 continue
-            if git("cat-file", "-t", tip).strip() != b"commit":
-                reject("unsupported pushed object type")
+            tip = git("rev-parse", "--verify", f"{tip}^{{commit}}").decode().strip()
             if set(base) == {"0"}:
-                base = git("rev-parse", "--verify", f"refs/remotes/{args[1]}/HEAD^{{commit}}").decode().strip()
+                if destination_head is None:
+                    destination = args[1]
+                    if git("ls-remote", "--get-url", "--", destination).decode().rstrip("\n") != destination:
+                        reject("ambiguous push destination")
+                    advertised = git("ls-remote", "--exit-code", "--", destination, "HEAD")
+                    match = re.fullmatch(rb"([0-9a-f]{40}|[0-9a-f]{64})\tHEAD\n", advertised)
+                    if not match:
+                        reject("unknown destination history")
+                    destination_head = match[1].decode()
+                base = destination_head
+            base = git("rev-parse", "--verify", f"{base}^{{commit}}").decode().strip()
             commits(base, tip)
     else:
         reject("expected staged, range BASE TIP, or push REMOTE")

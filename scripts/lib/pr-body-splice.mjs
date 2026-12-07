@@ -112,7 +112,7 @@ export function injectIntoPrBody({ content, meta, name = DEFAULT_NAME }) {
 
   const block = makeBlock(content, meta, name);
   const currentBody = readPrBody(prNumber);
-  const markers = currentBody.split(/\r?\n/).filter((line) => line.includes(`${name}-`));
+  const markers = currentBody.split(/\r?\n/).filter((line) => line.includes(`<!-- ${name}-`));
   if (
     markers.length &&
     (markers.length !== 2 ||
