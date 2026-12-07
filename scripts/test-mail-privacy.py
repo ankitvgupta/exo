@@ -234,7 +234,7 @@ globalThis.fetch = async url => {
         self.assertIn("github.event.pull_request.number == 203", job)
         for start, end, control, protected in [
             ("  test:", "  migrations:", "exit 1", "./scripts/run-tests.sh"),
-            ("  visual-regression:", "  packaged-smoke:", "exit 1", "actions/checkout"),
+            ("  visual-regression:", "  packaged-smoke:", "bash scripts/ci-visual-compare.sh", "Run visual regression"),
             ("  packaged-smoke:", "  verify-prepr-report:", "prepare-demo", "Build + pack"),
         ]:
             section = workflow.split("\n" + start, 1)[1].split("\n" + end, 1)[0]

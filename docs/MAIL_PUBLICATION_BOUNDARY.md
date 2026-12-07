@@ -48,9 +48,14 @@ legacy historical/model/Gmail pipeline or publish a report on its behalf.
 
 Hosted migration replay uses synthetic in-memory databases. Packaged smoke
 uses the digest-checked invented inbox and an isolated loopback network. The
-ordinary full test runner and historical visual comparisons fail explicitly
-before consuming unapproved fixtures. Partial checks do not stand in for
-those failures. The normal workflow for other application PRs is unchanged.
+ordinary full test runner refuses unapproved fixtures. Visual regression
+generates its three baseline images from the base commit with the same
+invented input, Linux image and IPC data provider as the candidate. The
+unchanged Playwright/axe assertions and a deliberate pixel-change control
+must pass. The candidate cannot update the generated baseline, and neither
+snapshots nor screenshots are uploaded. This tests the actual renderer,
+preload and window, not the live data services. Partial checks do not stand
+in for full application verification. Other PRs keep the ordinary workflow.
 A genuine fork using the reserved branch name may explicitly select its
 ordinary application run with `npm run pre-pr -- --application-fork`;
 the current PR must be confirmed as cross-repository first.

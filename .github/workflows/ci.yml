@@ -207,8 +207,9 @@ jobs:
     continue-on-error: ${{ needs.scope.outputs.private_runtime != 'true' }}
     # Pin the docker image version so font rendering stays stable across
     # CI runs. Bump deliberately when refreshing baselines.
-    container:
-      image: mcr.microsoft.com/playwright:v1.58.2-jammy
+    # The private comparison starts two isolated Docker runs on the Linux
+    # host. Other PRs keep their existing single-container comparison.
+    container: ${{ needs.scope.outputs.private_runtime != 'true' && 'mcr.microsoft.com/playwright:v1.58.2-jammy' || '' }}
     env:
       CI: true
       EXO_DEMO_MODE: true
@@ -216,26 +217,44 @@ jobs:
       ELECTRON_DISABLE_SANDBOX: 1
       NODE_OPTIONS: --max-old-space-size=4096
     steps:
-      - name: Historical visual baselines are not authorized for this review
-        if: needs.scope.outputs.private_runtime == 'true'
-        shell: bash
-        run: |
-          echo '::error::Historical visual comparison has not been verified.'
-          exit 1
       - uses: actions/checkout@v4
+        if: needs.scope.outputs.private_runtime == 'true'
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/quiet-ci.sh
+            /scripts/ci-visual-compare.sh
+            /scripts/visual-parity/
+      - name: Compare all three views and accessibility against the synthetic base
+        if: needs.scope.outputs.private_runtime == 'true'
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          VISUAL_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          export VISUAL_BASE_SHA="${PR_BASE:-$(git merge-base origin/main "$VISUAL_HEAD_SHA")}"
+          bash scripts/ci-visual-compare.sh
+      - uses: actions/checkout@v4
+        if: needs.scope.outputs.private_runtime != 'true'
         with:
           persist-credentials: false
 
       - uses: actions/setup-node@v4
+        if: needs.scope.outputs.private_runtime != 'true'
         with:
           node-version: 22
 
       - run: npm ci
+        if: needs.scope.outputs.private_runtime != 'true'
 
       - name: Build Electron app
+        if: needs.scope.outputs.private_runtime != 'true'
         run: npm run build
 
       - name: Run visual regression
+        if: needs.scope.outputs.private_runtime != 'true'
         # The `visual-regression` spec is in the e2e project but gated on
         # platform === linux + the screenshot project. Run only it.
         # xvfb-run is required: Electron needs a display, and the Playwright
