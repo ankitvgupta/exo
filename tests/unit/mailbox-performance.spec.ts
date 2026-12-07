@@ -6,6 +6,10 @@ import {
   getInboxEmails,
   getEmailsByThread,
   getEmailsByIds,
+  getSentEmailsByFormalityRange,
+  getSentEmailsToRecipient,
+  getSentEmailsToSameDomain,
+  getSentEmailCountToRecipient,
   searchEmails,
   updateEmailLabelIds,
   deleteEmail,
@@ -51,6 +55,34 @@ function seed(id: string, overrides: Partial<Email> = {}, account = "a") {
     account,
   );
 }
+
+test("draft style looks up SENT headers and returns distinct, account-scoped examples", () => {
+  const profiles = db.prepare(`INSERT INTO correspondent_profiles
+    (account_id,email,formality_score,email_count,avg_word_count,dominant_greeting,dominant_signoff,last_computed_at)
+    VALUES (?,?,?,1,10,'hi','thanks',0)`);
+  profiles.run("a", "one@example.test", 0.5);
+  profiles.run("a", "two@example.test", 0.7);
+  profiles.run("b", "other@example.test", 0.6);
+  const sent = { labelIds: ["SENT"] };
+  seed("bare", { ...sent, to: "one@example.test", date: "2025-01-01T00:00:00Z" });
+  seed("both", { ...sent, to: "One <ONE@example.test>, Two <two@example.test>" });
+  seed("not-sent", { to: "one@example.test", labelIds: ["RESENT"] });
+  seed("wrong-profile", { ...sent, to: "other@example.test" });
+  seed("wrong-account", { ...sent, to: "one@example.test" }, "b");
+  queries.length = 0;
+  expect(getSentEmailsByFormalityRange("a", 0.5, 0.7).map((e) => e.id)).toEqual(["both", "bare"]);
+  expect(getSentEmailsToRecipient("one@example.test", "a", 1).map((e) => e.id)).toEqual(["both"]);
+  expect(getSentEmailCountToRecipient("one@example.test", "a")).toBe(2);
+  expect(getSentEmailsToSameDomain("example.test", "a").map((e) => e.id)).toEqual(["both"]);
+  const headerQueries = queries.filter((sql) => sql.includes("instr(label_ids"));
+  expect(headerQueries).toHaveLength(4);
+  for (const sql of headerQueries) {
+    const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as Array<{ detail: string }>;
+    expect(plan.map((step) => step.detail).join(" ")).toContain("idx_emails_sent_headers");
+  }
+  updateEmailLabelIds("both", []);
+  expect(getSentEmailCountToRecipient("one@example.test", "a")).toBe(1);
+});
 
 test("search starts from FTS matches and preserves ordering, limits and account scope", () => {
   seed("old", { date: "2025-01-01T00:00:00Z" });

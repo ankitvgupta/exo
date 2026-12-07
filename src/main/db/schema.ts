@@ -1,3 +1,6 @@
+export const SENT_HEADER_INDEX = `CREATE INDEX IF NOT EXISTS idx_emails_sent_headers
+  ON emails(account_id, date DESC, to_address) WHERE instr(label_ids, '"SENT"') > 0`;
+
 export const SCHEMA = `
 -- Accounts for multi-inbox support
 CREATE TABLE IF NOT EXISTS accounts (
@@ -357,6 +360,7 @@ CREATE INDEX IF NOT EXISTS idx_draft_memories_last_voted ON draft_memories(last_
 CREATE INDEX IF NOT EXISTS idx_emails_thread ON emails(thread_id);
 CREATE INDEX IF NOT EXISTS idx_emails_date ON emails(date);
 CREATE INDEX IF NOT EXISTS idx_emails_account ON emails(account_id);
+${SENT_HEADER_INDEX};
 -- Keep inbox refresh proportional to visible mail, even with a large archive.
 CREATE INDEX IF NOT EXISTS idx_emails_inbox ON emails(account_id, thread_id)
   WHERE label_ids IS NULL OR instr(label_ids, '"INBOX"') > 0;

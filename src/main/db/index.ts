@@ -1420,7 +1420,7 @@ export function getSentEmailsToRecipient(
     SELECT id, subject, body_text, body, date,
       CASE WHEN subject LIKE 'Re:%' OR subject LIKE 'RE:%' THEN 1 ELSE 0 END as is_reply
     FROM emails
-    WHERE label_ids LIKE '%"SENT"%'
+    WHERE instr(label_ids, '"SENT"') > 0
       AND (to_address LIKE ? OR to_address = ?)
       AND account_id = ?
     ORDER BY date DESC
@@ -1440,7 +1440,7 @@ export function getSentEmailsToSameDomain(
     SELECT id, subject, body_text, body, date,
       CASE WHEN subject LIKE 'Re:%' OR subject LIKE 'RE:%' THEN 1 ELSE 0 END as is_reply
     FROM emails
-    WHERE label_ids LIKE '%"SENT"%'
+    WHERE instr(label_ids, '"SENT"') > 0
       AND to_address LIKE ?
       AND account_id = ?
     ORDER BY date DESC
@@ -1456,19 +1456,38 @@ export function getSentEmailsByFormalityRange(
   limit: number = 5,
 ): SentEmailRow[] {
   const db = getDatabase();
-  const stmt = db.prepare(`
-    SELECT e.id, e.subject, e.body_text, e.body, e.date,
-      CASE WHEN e.subject LIKE 'Re:%' OR e.subject LIKE 'RE:%' THEN 1 ELSE 0 END as is_reply
-    FROM emails e
-    JOIN correspondent_profiles cp ON (e.to_address LIKE '%<' || cp.email || '>%' OR e.to_address = cp.email)
-      AND e.account_id = cp.account_id
-    WHERE e.label_ids LIKE '%"SENT"%'
-      AND e.account_id = ?
-      AND cp.formality_score BETWEEN ? AND ?
-    ORDER BY e.date DESC
-    LIMIT ?
+  const addresses: string[] = db
+    .prepare(
+      "SELECT email FROM correspondent_profiles WHERE account_id = ? AND formality_score BETWEEN ? AND ?",
+    )
+    .pluck()
+    .all(accountId, low, high);
+  if (!addresses.length || limit === 0) return [];
+
+  const bare = new Set(addresses);
+  const bracketed = new Set(addresses.map((address) => address.toLowerCase()));
+  // Visiting headers once avoids the former profiles × messages substring join.
+  const selectHeaders = db.prepare(`
+    SELECT rowid, to_address FROM emails
+    WHERE account_id = ? AND instr(label_ids, '"SENT"') > 0 ORDER BY date DESC
   `);
-  return stmt.all(accountId, low, high, limit) as SentEmailRow[];
+  const headers: Iterable<{ rowid: number; to_address: string }> = selectHeaders.iterate(accountId);
+  const load = db.prepare(`
+    SELECT id, subject, body_text, body, date, (subject LIKE 'Re:%') AS is_reply
+    FROM emails WHERE rowid = ?
+  `);
+  const rows: SentEmailRow[] = [];
+  for (const header of headers) {
+    const matchesProfile =
+      bare.has(header.to_address) ||
+      Array.from(header.to_address.matchAll(/<([^<>]+)>/g)).some(([, address]) =>
+        bracketed.has(address.toLowerCase()),
+      );
+    if (!matchesProfile) continue;
+    rows.push(load.get(header.rowid));
+    if (rows.length === limit) break;
+  }
+  return rows;
 }
 
 export function getCorrespondentProfile(
@@ -1514,7 +1533,7 @@ export function getSentEmailCountToRecipient(recipientEmail: string, accountId: 
   // Match both "Name <email>" and bare email formats
   const stmt = db.prepare(`
     SELECT COUNT(*) as count FROM emails
-    WHERE label_ids LIKE '%"SENT"%'
+    WHERE instr(label_ids, '"SENT"') > 0
       AND (to_address LIKE ? OR to_address = ?)
       AND account_id = ?
   `);
