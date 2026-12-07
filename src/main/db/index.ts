@@ -1464,8 +1464,10 @@ export function getSentEmailsByFormalityRange(
     .all(accountId, low, high);
   if (!addresses.length || limit === 0) return [];
 
+  // Match SQLite LIKE's ASCII-only case folding for angle-bracketed recipients.
+  const foldAscii = (address: string) => address.replace(/[A-Z]+/g, (part) => part.toLowerCase());
   const bare = new Set(addresses);
-  const bracketed = new Set(addresses.map((address) => address.toLowerCase()));
+  const bracketed = new Set(addresses.map(foldAscii));
   // Visiting headers once avoids the former profiles × messages substring join.
   const selectHeaders = db.prepare(`
     SELECT rowid, to_address FROM emails
@@ -1481,7 +1483,7 @@ export function getSentEmailsByFormalityRange(
     const matchesProfile =
       bare.has(header.to_address) ||
       Array.from(header.to_address.matchAll(/<([^<>]+)>/g)).some(([, address]) =>
-        bracketed.has(address.toLowerCase()),
+        bracketed.has(foldAscii(address)),
       );
     if (!matchesProfile) continue;
     rows.push(load.get(header.rowid));

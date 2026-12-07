@@ -62,10 +62,13 @@ test("draft style looks up SENT headers and returns distinct, account-scoped exa
     VALUES (?,?,?,1,10,'hi','thanks',0)`);
   profiles.run("a", "one@example.test", 0.5);
   profiles.run("a", "two@example.test", 0.7);
+  profiles.run("a", "élodie@other.test", 0.6);
+  profiles.run("a", "Élodie@other.test", 0.9);
   profiles.run("b", "other@example.test", 0.6);
   const sent = { labelIds: ["SENT"] };
   seed("bare", { ...sent, to: "one@example.test", date: "2025-01-01T00:00:00Z" });
   seed("both", { ...sent, to: "One <ONE@example.test>, Two <two@example.test>" });
+  seed("outside-range", { ...sent, to: "Élodie <Élodie@other.test>" });
   seed("not-sent", { to: "one@example.test", labelIds: ["RESENT"] });
   seed("wrong-profile", { ...sent, to: "other@example.test" });
   seed("wrong-account", { ...sent, to: "one@example.test" }, "b");
@@ -82,6 +85,7 @@ test("draft style looks up SENT headers and returns distinct, account-scoped exa
   }
   updateEmailLabelIds("both", []);
   expect(getSentEmailCountToRecipient("one@example.test", "a")).toBe(1);
+  expect(getSentEmailsByFormalityRange("a", 0.9, 0.9).map((e) => e.id)).toEqual(["outside-range"]);
 });
 
 test("search starts from FTS matches and preserves ordering, limits and account scope", () => {
