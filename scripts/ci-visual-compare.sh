@@ -8,7 +8,7 @@ base=${VISUAL_BASE_SHA:?base commit}; head=${VISUAL_HEAD_SHA:?candidate commit}
 [[ $base =~ ^[0-9a-f]{40}$ && $head =~ ^[0-9a-f]{40}$ ]]
 git cat-file -e "${base}^{commit}"
 git cat-file -e "${head}^{commit}"
-for test_input in tests/e2e/{visual-regression.spec.ts,helpers/a11y.ts,launch-helpers.ts}; do
+for test_input in tests/e2e/{visual-regression.spec.ts,helpers/a11y.ts}; do
   [[ $(git rev-parse "$base:$test_input") == "$(git rev-parse "$head:$test_input")" ]] ||
     { echo "Visual oracle or launch contract changed; independent review required." >&2; exit 1; }
 done
@@ -42,8 +42,10 @@ revision() {
   git archive "$rev" electron-vite.config.ts tailwind.config.js postcss.config.js \
     tsconfig.json tsconfig.node.json tsconfig.web.json src/renderer src/shared src/preload \
     src/main/window.ts src/extensions/mail-ext-calendar/src/renderer resources/icon.png \
-    tests/e2e/visual-regression.spec.ts tests/e2e/helpers/a11y.ts tests/e2e/launch-helpers.ts \
+    tests/e2e/visual-regression.spec.ts tests/e2e/helpers/a11y.ts \
     | tar -x -C "$dir"
+  # Both sides use the same launcher; nonvisual tests can opt into their own profile.
+  git archive "$base" tests/e2e/launch-helpers.ts | tar -x -C "$dir"
   mkdir -p "$dir/src/main/ipc"
   cp "$scripts/main.ts" "$dir/src/main/index.ts"
   cp "$scripts/config.mjs" "$dir/parity.config.mjs"
