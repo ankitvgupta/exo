@@ -1,4 +1,5 @@
-import { EmailAnalyzer } from "./email-analyzer";
+import { analyzeInboxEmail } from "./analyze-inbox-email";
+import { LocalDecisionUnavailable } from "./local-decision-analyzer";
 import { ArchiveReadyAnalyzer } from "./archive-ready-analyzer";
 import {
   getEmail,
@@ -6,7 +7,6 @@ import {
   getFirstEmailIdForThread,
   isThreadFullyAnalyzed,
   getInboxEmails,
-  saveAnalysis,
   saveArchiveReady,
   getAnalyzedArchiveThreadIds,
   getAccounts,
@@ -24,7 +24,7 @@ import { agentCoordinator } from "../agents/agent-coordinator";
 import { buildAutoDraftTaskId } from "../agents/task-id";
 import type { AgentContext } from "../agents/types";
 import { DEFAULT_AGENT_DRAFTER_PROMPT } from "../../shared/types";
-import type { Email, DashboardEmail } from "../../shared/types";
+import type { DashboardEmail } from "../../shared/types";
 import { createLogger } from "./logger";
 
 const log = createLogger("prefetch");
@@ -73,6 +73,7 @@ export interface AgentDraftItem {
 
 export interface PrefetchProgress {
   status: PrefetchStatus;
+  localAnalysisError?: string;
   queueLength: number;
   currentTask?: {
     emailId: string;
@@ -101,8 +102,8 @@ class PrefetchService {
   private isRunning = false;
   private queue: PrefetchTask[] = [];
   private status: PrefetchStatus = "idle";
+  private localAnalysisError?: string;
   private currentTask?: PrefetchTask;
-  private analyzer: EmailAnalyzer | null = null;
   private archiveReadyAnalyzer: ArchiveReadyAnalyzer | null = null;
 
   // Track what's been processed to avoid duplicate work
@@ -158,15 +159,6 @@ class PrefetchService {
 The user has an executive assistant${eaConfig.name ? ` named ${eaConfig.name}` : ""} (${eaConfig.email}) who handles scheduling on their behalf.
 
 When you see emails in a thread where ${eaName} is coordinating scheduling with a third party, assess from the email content whether ${eaName} is handling the conversation. If ${eaName} is actively managing the back-and-forth (e.g., proposing times, confirming details) and the email does not require the user's personal input beyond scheduling, do NOT generate a draft. Only draft a reply if the email content directly addresses the user or requires their personal decision or expertise.`;
-  }
-
-  private getAnalyzer(): EmailAnalyzer {
-    if (!this.analyzer) {
-      const config = getConfig();
-      const { model, provider } = getFeatureModelConfig("analysis");
-      this.analyzer = new EmailAnalyzer(model, config.analysisPrompt, provider);
-    }
-    return this.analyzer;
   }
 
   private getArchiveReadyAnalyzer(): ArchiveReadyAnalyzer {
@@ -544,7 +536,7 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
     // "agent-draft" entry here is never used at runtime — it exists only to
     // satisfy the Record<PrefetchTask["type"], number> type requirement.
     const CONCURRENCY: Record<PrefetchTask["type"], number> = {
-      analysis: 10,
+      analysis: getConfig().localAnalysisModel !== undefined ? 1 : 10,
       "archive-ready": 10,
       // Sender-profile tasks make Claude API calls then do synchronous DB
       // reads/writes on resolution. With 10 concurrent tasks resolving near-
@@ -727,27 +719,8 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
     log.info(`[Prefetch] Analyzing email ${emailId}`);
 
     try {
-      const analyzer = this.getAnalyzer();
-      const emailForAnalysis: Email = {
-        id: email.id,
-        threadId: email.threadId,
-        subject: email.subject,
-        from: email.from,
-        to: email.to,
-        date: email.date,
-        body: email.body ?? "",
-        snippet: email.snippet,
-      };
-
-      // Look up user email for the account so the analyzer knows who "the user" is
-      const accounts = getAccounts();
-      const account = email.accountId
-        ? accounts.find((a) => a.id === email.accountId)
-        : (accounts.find((a) => a.isPrimary) ?? accounts[0]);
-      const userEmail = account?.email;
-
-      const result = await analyzer.analyze(emailForAnalysis, userEmail, email.accountId);
-      saveAnalysis(emailId, result.needs_reply, result.reason);
+      const result = await analyzeInboxEmail(email);
+      this.localAnalysisError = undefined;
       this.processedAnalysis.add(emailId);
       this.processedCounts.analysis++;
 
@@ -833,6 +806,11 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
       }
     } catch (error) {
       log.error({ err: error }, `[Prefetch] Failed to analyze ${emailId}`);
+      if (error instanceof LocalDecisionUnavailable) {
+        this.localAnalysisError = error.message;
+        this.queue = this.queue.filter((task) => task.type !== "analysis");
+      }
+      if (getConfig().localAnalysisModel !== undefined) return;
 
       // Still queue sender-profile even when analysis fails.
       // Extension enrichments (e.g. third-party services) don't depend on
@@ -1143,6 +1121,15 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
   }
 
   private async processArchiveReady(threadId: string, emailId: string): Promise<void> {
+    const config = getConfig();
+    if (config.localAnalysisModel !== undefined) {
+      const { provider } = getFeatureModelConfig("archiveReady");
+      const configured =
+        provider === "ollama-cloud"
+          ? config.ollamaCloud?.apiKey
+          : config.anthropicApiKey || process.env.ANTHROPIC_API_KEY;
+      if (!configured) return;
+    }
     // Derive accountId from the queued email rather than the first thread result
     const sourceEmail = getEmail(emailId);
     const accountId = sourceEmail?.accountId;
@@ -1273,6 +1260,7 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
 
     return {
       status: this.status,
+      localAnalysisError: this.localAnalysisError,
       queueLength: this.queue.length,
       currentTask: this.currentTask
         ? {
@@ -1299,7 +1287,7 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
    * Reset caches - call when config changes
    */
   reset(): void {
-    this.analyzer = null;
+    this.localAnalysisError = undefined;
     this.archiveReadyAnalyzer = null;
     // Don't reset processed sets - those track what's been done this session
   }

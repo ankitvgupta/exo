@@ -17,6 +17,8 @@ import {
   type McpServerConfig,
   type ModelConfig,
   type ModelTier,
+  LocalAnalysisModelSchema,
+  type LocalAnalysisModel,
   type CliToolConfig,
   LLM_PROVIDERS,
   type LlmProvider,
@@ -103,6 +105,7 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
   const [exaApiKey, setExaApiKey] = useState("");
   const [syncDraftsToGmail, setSyncDraftsToGmail] = useState(false);
   const [modelConfig, setModelConfig] = useState<ModelConfig>(DEFAULT_MODEL_CONFIG);
+  const [localAnalysisModel, setLocalAnalysisModel] = useState<LocalAnalysisModel>();
   const [featureProviders, setFeatureProviders] = useState<Record<string, LlmProvider>>({});
   const [ollamaModels, setOllamaModels] = useState<Record<string, string>>({});
   const [isSavingGeneral, setIsSavingGeneral] = useState(false);
@@ -289,6 +292,7 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
       setExaApiKey(generalConfig.exaApiKey ?? "");
       setSyncDraftsToGmail(generalConfig.syncDraftsToGmail ?? false);
       setModelConfig({ ...DEFAULT_MODEL_CONFIG, ...generalConfig.modelConfig });
+      setLocalAnalysisModel(generalConfig.localAnalysisModel);
       setFeatureProviders(generalConfig.featureProviders ?? {});
       const ollamaFeatureModels = generalConfig.ollamaCloud?.featureModels;
       if (ollamaFeatureModels) {
@@ -460,6 +464,7 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
         exaApiKey: exaApiKey || undefined,
         syncDraftsToGmail,
         modelConfig,
+        localAnalysisModel,
         featureProviders,
         backgroundAgentProvider,
         // Only send featureModels here — apiKey and defaultModel are owned by the
@@ -1389,6 +1394,7 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
                     },
                   ].map(({ key, label, description }) => {
                     const provider = featureProviders[key] ?? "anthropic";
+                    const localModel = key === "analysis" ? localAnalysisModel : undefined;
                     // The Agent Drafter row doubles as the background-agent runtime
                     // picker: OpenCode/Hostler route background drafts to that agent
                     // provider (backgroundAgentProvider, model configured in the
@@ -1417,9 +1423,19 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
                           </div>
                           <div className="flex items-center gap-2">
                             <select
-                              value={externalRuntime ? backgroundAgentProvider : provider}
+                              value={
+                                localModel ?? (externalRuntime ? backgroundAgentProvider : provider)
+                              }
                               onChange={(e) => {
                                 const p = e.target.value;
+                                if (key === "analysis") {
+                                  const local = LocalAnalysisModelSchema.safeParse(p);
+                                  if (local.success) {
+                                    setLocalAnalysisModel(local.data);
+                                    return;
+                                  }
+                                  setLocalAnalysisModel(undefined);
+                                }
                                 if (isBackgroundAgentRow) {
                                   const sel = applyAgentDrafterSelection(p);
                                   if (!sel) return;
@@ -1449,6 +1465,12 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
                               {(key !== "senderLookup" || senderLookupProvider === "exa") && (
                                 <option value="ollama-cloud">Ollama Cloud</option>
                               )}
+                              {key === "analysis" &&
+                                LocalAnalysisModelSchema.options.map((model) => (
+                                  <option key={model} value={model}>
+                                    Local · {model}
+                                  </option>
+                                ))}
                               {isBackgroundAgentRow && (
                                 <>
                                   <option value="opencode" disabled={!opencodeRuntimeAvailable}>
@@ -1471,7 +1493,7 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
                                 </>
                               )}
                             </select>
-                            {externalRuntime ? (
+                            {localModel ? null : externalRuntime ? (
                               <button
                                 type="button"
                                 onClick={() => setActiveTab("extensions")}
@@ -1511,6 +1533,16 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
                             )}
                           </div>
                         </div>
+                        {localModel && (
+                          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                            All accounts use this local model for email triage, including background
+                            analysis. Install it separately; Exo won’t download it or switch to a
+                            cloud provider if it’s unavailable. Local triage ignores custom prompts
+                            and learned preferences and doesn’t generate a reason. Choose your saved
+                            provider ({provider === "anthropic" ? "Anthropic" : "Ollama Cloud"}) to
+                            use your previous settings again.
+                          </p>
+                        )}
                         {isBackgroundAgentRow &&
                           effectiveBackgroundProvider !== backgroundAgentProvider && (
                             <p className="text-xs text-amber-600 dark:text-amber-400 mt-1">
@@ -2304,9 +2336,8 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
                     </button>
                   </div>
                   <p className="text-xs text-gray-500 dark:text-gray-400 mb-2">
-                    Each email is categorized as PRIORITY (needs a reply) or OTHER. Customize the
-                    rules below to control how emails are triaged. The required output format is
-                    handled automatically.
+                    Cloud analysis uses these rules to classify emails as Priority or Other. They
+                    remain saved but do not affect an installed local decision model.
                   </p>
                   <textarea
                     value={analysisPrompt}
@@ -2678,6 +2709,19 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
                     {prefetchProgress.queueLength} items in queue
                   </span>
                 </div>
+
+                {prefetchProgress.localAnalysisError && (
+                  <p role="alert" className="mb-4 text-sm text-amber-700 dark:text-amber-300">
+                    {prefetchProgress.localAnalysisError} Unprocessed emails remain unanalyzed.{" "}
+                    <button
+                      type="button"
+                      className="underline"
+                      onClick={() => void window.api.prefetch.processAll()}
+                    >
+                      Retry pending work
+                    </button>
+                  </p>
+                )}
 
                 {/* Current task */}
                 {prefetchProgress.currentTask && (

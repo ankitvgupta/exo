@@ -1065,10 +1065,17 @@ export default function App() {
       }
     });
 
-    // Listen for prefetch progress updates (lightweight — no email list re-render)
+    let acceptInitialPrefetchStatus = true;
     window.api.prefetch.onProgress((progress: PrefetchProgress) => {
+      acceptInitialPrefetchStatus = false;
       setPrefetchProgress(progress);
     });
+    window.api.prefetch
+      .status()
+      .then((result: IpcResponse<PrefetchProgress>) => {
+        if (acceptInitialPrefetchStatus && result.success) setPrefetchProgress(result.data);
+      })
+      .catch((error: unknown) => console.error("Could not load prefetch status:", error));
 
     // Listen for emails being analyzed — buffered
     window.api.prefetch.onEmailAnalyzed((email: DashboardEmail) => {
@@ -1347,6 +1354,7 @@ export default function App() {
 
     // Cleanup listeners and pending buffer flushes on unmount
     return () => {
+      acceptInitialPrefetchStatus = false;
       cancelPendingFlush();
       window.api.sync.removeAllListeners();
       window.api.prefetch.removeAllListeners();

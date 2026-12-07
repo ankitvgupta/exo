@@ -1,5 +1,10 @@
 import { useState, useEffect, useCallback } from "react";
-import { type IpcResponse, DEFAULT_OLLAMA_MODEL } from "../../shared/types";
+import {
+  type IpcResponse,
+  type LocalAnalysisModel,
+  LocalAnalysisModelSchema,
+  DEFAULT_OLLAMA_MODEL,
+} from "../../shared/types";
 import { reconfigurePostHog } from "../services/posthog";
 
 interface SetupWizardProps {
@@ -27,9 +32,7 @@ export function SetupWizard({ onComplete }: SetupWizardProps) {
   const [googleClientId, setGoogleClientId] = useState("");
   const [googleClientSecret, setGoogleClientSecret] = useState("");
 
-  // API key inputs. Anthropic and Ollama Cloud are LLM providers — at least
-  // one is required. Exa is an optional search backend for sender lookup;
-  // pairing it with Ollama unlocks sender lookup without an Anthropic key.
+  const [analysisProvider, setAnalysisProvider] = useState<"cloud" | LocalAnalysisModel>("cloud");
   const [apiKey, setApiKey] = useState("");
   const [ollamaApiKey, setOllamaApiKey] = useState("");
   const [exaApiKey, setExaApiKey] = useState("");
@@ -114,11 +117,11 @@ export function SetupWizard({ onComplete }: SetupWizardProps) {
     const trimmedAnthropic = apiKey.trim();
     const trimmedOllama = ollamaApiKey.trim();
     const trimmedExa = exaApiKey.trim();
-    const hasAnthropic = trimmedAnthropic.length > 0;
-    const hasOllama = trimmedOllama.length > 0;
-    const hasExa = trimmedExa.length > 0;
+    const hasAnthropic = analysisProvider === "cloud" && trimmedAnthropic.length > 0;
+    const hasOllama = analysisProvider === "cloud" && trimmedOllama.length > 0;
+    const hasExa = analysisProvider === "cloud" && trimmedExa.length > 0;
 
-    if (!hasAnthropic && !hasOllama) {
+    if (analysisProvider === "cloud" && !hasAnthropic && !hasOllama) {
       setError(
         "Please enter an Anthropic or Ollama Cloud key (Exa alone is not enough — it needs an LLM to parse search results)",
       );
@@ -161,6 +164,11 @@ export function SetupWizard({ onComplete }: SetupWizardProps) {
       //      Anthropic web_search OR an Exa key + an LLM. With Exa, route the
       //      parsing LLM to Ollama; without, disable sender lookup entirely.
       const settings: Parameters<typeof window.api.settings.set>[0] = {};
+      if (analysisProvider !== "cloud") {
+        settings.localAnalysisModel = analysisProvider;
+        settings.enableSenderLookup = false;
+        settings.autoDraft = { enabled: false };
+      }
       if (hasAnthropic) {
         settings.anthropicApiKey = trimmedAnthropic;
       }
@@ -199,7 +207,7 @@ export function SetupWizard({ onComplete }: SetupWizardProps) {
 
       const result = (await window.api.settings.set(settings)) as IpcResponse<void>;
       if (!result.success) {
-        setError(result.error ?? "Failed to save API key");
+        setError(result.error ?? "Failed to save provider settings");
         return;
       }
 
@@ -425,14 +433,39 @@ export function SetupWizard({ onComplete }: SetupWizardProps) {
               <h2 className="text-2xl font-bold text-gray-900 dark:text-gray-100 mb-4">
                 AI Provider
               </h2>
-              <p className="text-gray-600 dark:text-gray-400 mb-6">
-                Exo uses AI to analyze your emails, generate drafts, and look up sender information.
-                At least one LLM provider (Anthropic or Ollama Cloud) is required; Exa is an
-                optional search backend that lets sender lookup work without Anthropic. Everything
-                here can be reconfigured later in Settings.
-              </p>
+              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-6">
+                Email analysis provider
+                <select
+                  value={analysisProvider}
+                  onChange={(e) => {
+                    const value = e.currentTarget.value;
+                    setAnalysisProvider(
+                      value === "cloud" ? value : LocalAnalysisModelSchema.parse(value),
+                    );
+                    setError(null);
+                  }}
+                  disabled={isLoading}
+                  className="mt-2 w-full px-3 py-2 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 rounded-lg"
+                >
+                  <option value="cloud">Cloud (Anthropic or Ollama Cloud)</option>
+                  {LocalAnalysisModelSchema.options.map((model) => (
+                    <option key={model} value={model}>
+                      Local Ollama — {model}
+                    </option>
+                  ))}
+                </select>
+              </label>
 
-              <div className="space-y-5 mb-6">
+              {analysisProvider !== "cloud" && (
+                <p className="text-gray-600 dark:text-gray-400 mb-6">
+                  Run Ollama with {analysisProvider} installed on this computer. Exo won’t download
+                  the model or switch to a cloud provider if it’s unavailable. No cloud key is
+                  needed for email analysis and priority. AI drafts, sender lookup, and other cloud
+                  features still require a cloud provider.
+                </p>
+              )}
+
+              <div hidden={analysisProvider !== "cloud"} className="space-y-5 mb-6">
                 <div className="border border-gray-200 dark:border-gray-600 rounded-lg p-4">
                   <div className="flex items-baseline justify-between mb-2">
                     <h3 className="font-medium text-gray-900 dark:text-gray-100">Anthropic</h3>
@@ -524,7 +557,10 @@ export function SetupWizard({ onComplete }: SetupWizardProps) {
 
               <button
                 onClick={handleSaveApiKey}
-                disabled={isLoading || (!apiKey.trim() && !ollamaApiKey.trim())}
+                disabled={
+                  isLoading ||
+                  (analysisProvider === "cloud" && !apiKey.trim() && !ollamaApiKey.trim())
+                }
                 className="w-full py-3 bg-blue-600 dark:bg-blue-500 text-white font-medium rounded-lg hover:bg-blue-700 dark:hover:bg-blue-600 transition-colors disabled:opacity-50"
               >
                 {isLoading ? "Saving..." : "Continue"}

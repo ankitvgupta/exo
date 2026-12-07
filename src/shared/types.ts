@@ -299,6 +299,9 @@ export const MODEL_TIERS = ["haiku", "sonnet", "opus"] as const;
 export const ModelTierSchema = z.enum(["haiku", "sonnet", "opus"]);
 export type ModelTier = z.infer<typeof ModelTierSchema>;
 
+export const LocalAnalysisModelSchema = z.enum(["tev1:latest", "d1:2b"]);
+export type LocalAnalysisModel = z.infer<typeof LocalAnalysisModelSchema>;
+
 // Centralized mapping from tier to model ID. Update these when new model versions ship.
 // Note: sonnet maps to 4.5 (not the legacy 4.0 default) — this is an intentional upgrade.
 // Opus uses the non-date-stamped alias because no pinned snapshot is available yet for 4.6.
@@ -423,6 +426,7 @@ export const ConfigSchema = z.object({
   // via getModelIdForFeature(). Kept in the schema so existing config files parse without error.
   model: z.string().default("claude-sonnet-4-20250514"),
   modelConfig: ModelConfigSchema.optional(),
+  localAnalysisModel: LocalAnalysisModelSchema.optional(),
   dryRun: z.boolean().default(false),
   anthropicApiKey: z.string().optional(),
   analysisPrompt: z.string().default(DEFAULT_ANALYSIS_PROMPT),

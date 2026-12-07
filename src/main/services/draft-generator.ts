@@ -149,11 +149,15 @@ Do NOT propose specific times yourself - defer to the assistant.`;
           {
             role: "user",
             content: `${senderContext}
-${calendaringContext}
+${calendaringContext}${
+              analysis.reason
+                ? `
 ---
 ANALYSIS (for context):
 Reason for reply: ${analysis.reason}
-
+`
+                : ""
+            }
 ---
 ORIGINAL EMAIL:
 

@@ -2,7 +2,11 @@ import { ipcMain } from "electron";
 import { GmailClient } from "../services/gmail-client";
 import { saveEmail, getEmailIds, getInboxEmails, getEmail, saveAccount, getAccounts } from "../db";
 import { getConfig } from "./settings.ipc";
-import type { IpcResponse, DashboardEmail } from "../../shared/types";
+import {
+  type IpcResponse,
+  type DashboardEmail,
+  LocalAnalysisModelSchema,
+} from "../../shared/types";
 import { DEMO_INBOX_EMAILS, DEMO_EXPECTED_ANALYSIS } from "../demo/fake-inbox";
 import { createLogger } from "../services/logger";
 
@@ -85,7 +89,10 @@ export function registerGmailIpc(): void {
             hasCredentials: client.hasCredentials(),
             hasTokens: client.hasTokens(),
             hasAnthropicKey,
-            hasLlmProvider: hasAnthropicKey || hasOllamaCloudKey,
+            hasLlmProvider:
+              hasAnthropicKey ||
+              hasOllamaCloudKey ||
+              LocalAnalysisModelSchema.safeParse(config.localAnalysisModel).success,
           },
         };
       } catch (error) {

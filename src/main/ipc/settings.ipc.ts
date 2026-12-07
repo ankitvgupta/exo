@@ -8,6 +8,7 @@ import {
   type ModelConfig,
   type ModelTier,
   type LlmProvider,
+  LocalAnalysisModelSchema,
   type SenderLookupProvider,
   DEFAULT_ANALYSIS_PROMPT,
   DEFAULT_DRAFT_PROMPT,
@@ -23,7 +24,6 @@ import {
   DEFAULT_OLLAMA_MODEL,
   DEFAULT_HOSTLER_HARNESS,
 } from "../../shared/types";
-import { resetAnalyzer } from "./analysis.ipc";
 import { resetArchiveReadyAnalyzer } from "./archive-ready.ipc";
 import {
   resetClient,
@@ -352,6 +352,12 @@ export function registerSettingsIpc(): void {
   // Update config
   ipcMain.handle("settings:set", async (_, config: Partial<Config>): Promise<IpcResponse<void>> => {
     try {
+      if (
+        config.localAnalysisModel !== undefined &&
+        !LocalAnalysisModelSchema.safeParse(config.localAnalysisModel).success
+      ) {
+        return { success: false, error: "Unsupported local analysis model" };
+      }
       const currentConfig = getConfig();
       // Shallow-merge most fields. Deep-merge ollamaCloud so partial updates from
       // different UIs don't clobber each other — ExtensionsTab writes
@@ -569,10 +575,10 @@ export function registerSettingsIpc(): void {
         "modelConfig" in config ||
         "anthropicApiKey" in config ||
         "ollamaCloud" in config ||
-        "featureProviders" in config
+        "featureProviders" in config ||
+        "localAnalysisModel" in config
       ) {
         resetClient();
-        resetAnalyzer();
         resetArchiveReadyAnalyzer();
         prefetchService.reset();
       }
@@ -734,7 +740,8 @@ export function registerSettingsIpc(): void {
             : currentAgentDrafter;
 
         // Detect which prompts actually changed
-        const analysisChanged = newAnalysis !== currentAnalysis;
+        const analysisChanged =
+          currentConfig.localAnalysisModel === undefined && newAnalysis !== currentAnalysis;
         const draftChanged = newDraft !== currentDraft;
         const archiveReadyChanged = newArchiveReady !== currentArchiveReady;
         const agentDrafterChanged = newAgentDrafter !== currentAgentDrafter;
@@ -787,7 +794,6 @@ export function registerSettingsIpc(): void {
         }
 
         // Reset service instances to pick up new prompts
-        resetAnalyzer();
         resetArchiveReadyAnalyzer();
 
         const anyChanged =

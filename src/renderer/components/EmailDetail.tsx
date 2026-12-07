@@ -94,7 +94,9 @@ declare global {
           emailId: string,
           newNeedsReply: boolean,
           reason?: string,
-        ) => Promise<IpcResponse<{ analysisUpdated: boolean }>>;
+        ) => Promise<
+          IpcResponse<{ analysisUpdated: true; analysis: NonNullable<DashboardEmail["analysis"]> }>
+        >;
       };
     };
   }
@@ -3897,15 +3899,9 @@ function EmailDetailInner({ isFullView = false }: EmailDetailProps) {
              so the user's own sent reply doesn't override the thread's analysis */}
         {latestReceivedEmail?.analysis && (
           <AnalysisPrioritySection
+            key={latestReceivedEmail.id}
             email={latestReceivedEmail}
-            onAnalysisUpdated={(newNeedsReply) => {
-              updateEmail(latestReceivedEmail.id, {
-                analysis: {
-                  ...latestReceivedEmail.analysis!,
-                  needsReply: newNeedsReply,
-                },
-              });
-            }}
+            onAnalysisUpdated={(analysis) => updateEmail(latestReceivedEmail.id, { analysis })}
           />
         )}
       </div>

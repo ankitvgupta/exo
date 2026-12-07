@@ -115,6 +115,7 @@ export type AgentDraftItem = {
 
 // Prefetch progress
 export type PrefetchProgress = {
+  localAnalysisError?: string;
   status: "idle" | "running" | "error";
   queueLength: number;
   currentTask?: {

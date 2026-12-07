@@ -1,8 +1,8 @@
 import { ipcMain, BrowserWindow } from "electron";
-import { EmailAnalyzer } from "../services/email-analyzer";
-import { getEmail, saveAnalysis, getInboxEmails, getAccounts } from "../db";
-import { getConfig, getFeatureModelConfig } from "./settings.ipc";
-import type { IpcResponse, DashboardEmail, Email } from "../../shared/types";
+import { analyzeInboxEmail } from "../services/analyze-inbox-email";
+import { getEmail, saveAnalysis, getInboxEmails } from "../db";
+import { getConfig } from "./settings.ipc";
+import type { IpcResponse, DashboardEmail } from "../../shared/types";
 import { DEMO_INBOX_EMAILS, DEMO_EXPECTED_ANALYSIS } from "../demo/fake-inbox";
 import {
   learnFromPriorityOverrideWithReason,
@@ -23,6 +23,7 @@ const learningQueues = new Map<string, Promise<void>>();
 function enqueueLearn(accountId: string, fn: () => Promise<unknown>): void {
   const prev = learningQueues.get(accountId) ?? Promise.resolve();
   const next: Promise<void> = prev.then(async () => {
+    if (getConfig().localAnalysisModel !== undefined) return;
     await fn().catch((err) => log.error({ err: err }, "[Analysis] Learning failed"));
   });
   learningQueues.set(accountId, next);
@@ -32,29 +33,6 @@ function enqueueLearn(accountId: string, fn: () => Promise<unknown>): void {
       learningQueues.delete(accountId);
     }
   });
-}
-
-let analyzer: EmailAnalyzer | null = null;
-
-function getAnalyzer(): EmailAnalyzer {
-  if (!analyzer) {
-    const config = getConfig();
-    const { model, provider } = getFeatureModelConfig("analysis");
-    analyzer = new EmailAnalyzer(model, config.analysisPrompt, provider);
-  }
-  return analyzer;
-}
-
-export function resetAnalyzer(): void {
-  analyzer = null;
-}
-
-function getUserEmail(accountId?: string): string | undefined {
-  const accounts = getAccounts();
-  if (accountId) {
-    return accounts.find((a) => a.id === accountId)?.email;
-  }
-  return accounts.find((a) => a.isPrimary)?.email ?? accounts[0]?.email;
 }
 
 export function registerAnalysisIpc(): void {
@@ -95,23 +73,7 @@ export function registerAnalysisIpc(): void {
           return { success: false, error: "Email not found" };
         }
 
-        const analyzerInstance = getAnalyzer();
-        const userEmail = getUserEmail(email.accountId);
-        const emailForAnalysis: Email = {
-          id: email.id,
-          threadId: email.threadId,
-          subject: email.subject,
-          from: email.from,
-          to: email.to,
-          date: email.date,
-          body: email.body ?? "",
-          snippet: email.snippet,
-        };
-
-        const result = await analyzerInstance.analyze(emailForAnalysis, userEmail, email.accountId);
-
-        // Save analysis to database
-        saveAnalysis(emailId, result.needs_reply, result.reason);
+        await analyzeInboxEmail(email);
 
         // Return updated email with analysis
         const updatedEmail = getEmail(emailId);
@@ -156,44 +118,23 @@ export function registerAnalysisIpc(): void {
       }
 
       try {
-        const analyzerInstance = getAnalyzer();
-        const results: DashboardEmail[] = [];
-
+        const localModel = getConfig().localAnalysisModel;
         for (const emailId of emailIds) {
+          if (getConfig().localAnalysisModel !== localModel) {
+            throw new Error("Analysis provider changed. Restart batch analysis.");
+          }
           const email = getEmail(emailId);
           if (!email) continue;
 
           // Skip if already analyzed
           if (email.analysis) {
-            results.push(email);
             continue;
           }
 
-          const userEmail = getUserEmail(email.accountId);
-          const emailForAnalysis: Email = {
-            id: email.id,
-            threadId: email.threadId,
-            subject: email.subject,
-            from: email.from,
-            to: email.to,
-            date: email.date,
-            body: email.body ?? "",
-            snippet: email.snippet,
-          };
-
           try {
-            const result = await analyzerInstance.analyze(
-              emailForAnalysis,
-              userEmail,
-              email.accountId,
-            );
-            saveAnalysis(emailId, result.needs_reply, result.reason);
-
-            const updatedEmail = getEmail(emailId);
-            if (updatedEmail) {
-              results.push(updatedEmail);
-            }
+            await analyzeInboxEmail(email);
           } catch (analyzeError) {
+            if (localModel !== undefined) throw analyzeError;
             log.error({ err: analyzeError }, `Failed to analyze email ${emailId}`);
             // Continue with other emails
           }
@@ -226,7 +167,9 @@ export function registerAnalysisIpc(): void {
         newNeedsReply: boolean;
         reason?: string;
       },
-    ): Promise<IpcResponse<{ analysisUpdated: boolean }>> => {
+    ): Promise<
+      IpcResponse<{ analysisUpdated: boolean; analysis: NonNullable<DashboardEmail["analysis"]> }>
+    > => {
       try {
         const email = getEmail(emailId);
         if (!email) {
@@ -237,8 +180,15 @@ export function registerAnalysisIpc(): void {
         const originalAnalysis = email.analysis;
         const originalNeedsReply = originalAnalysis?.needsReply ?? false;
 
-        // Update the analysis in DB
-        saveAnalysis(emailId, newNeedsReply, originalAnalysis?.reason ?? "User override");
+        const local = getConfig().localAnalysisModel !== undefined;
+        saveAnalysis(
+          emailId,
+          newNeedsReply,
+          local ? reason?.trim() || "User override" : (originalAnalysis?.reason ?? "User override"),
+        );
+        const analysis = getEmail(emailId)?.analysis;
+        if (!analysis) return { success: false, error: "Unable to load updated analysis" };
+        if (local) return { success: true, data: { analysisUpdated: true, analysis } };
 
         log.info(
           `[Analysis] Needs-reply overridden for ${emailId}: ${originalNeedsReply} → ${newNeedsReply}`,
@@ -309,7 +259,7 @@ export function registerAnalysisIpc(): void {
           });
         }
 
-        return { success: true, data: { analysisUpdated: true } };
+        return { success: true, data: { analysisUpdated: true, analysis } };
       } catch (error) {
         return {
           success: false,
