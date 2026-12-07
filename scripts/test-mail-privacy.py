@@ -210,7 +210,7 @@ globalThis.fetch = async url => {
         self.env.update(BASE=self.base, HEAD=head)
         receipt = {"id": 1, "context": f"exo/tooling-only/{self.base}", "state": "success",
                    "description": f"tooling-only head={head}", "creator": {"id": 5473865}}
-        for rows, code in [([], 1), ([receipt], 0),
+        for rows, code in [([], 1), ([receipt], 1),
                            ([receipt, dict(receipt, id=2, state="failure")], 1),
                            ([dict(receipt, creator={"id": 1})], 1)]:
             self.write("statuses", json.dumps(rows))
@@ -220,33 +220,28 @@ globalThis.fetch = async url => {
 
     def test_scope_requires_current_independent_receipt(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
-        job = workflow.split("\n  scope:\n", 1)[1].split("\n  tooling:\n", 1)[0]
+        job = workflow.split("\n  scope:\n", 1)[1].split("\n  lint:\n", 1)[0]
         route = self.write("route.sh", textwrap.dedent(job.split("        run: |\n", 1)[1]))
-        head = "1" * 40
-        base = "2" * 40
-        receipt = {"id": 1, "context": f"exo/tooling-only/{base}", "creator": {"id": 5473865},
-                   "state": "success", "description": f"tooling-only head={head}"}
-        self.write("bin/gh", '#!/bin/sh\n[ "$1" = api ] && '
-                   '[ "$2" = "repos/$GITHUB_REPOSITORY/commits/$HEAD/statuses?per_page=100" ] '
-                   '&& cat statuses\n').chmod(0o755)
-        self.env.update(PATH=str(self.root / "bin") + ":" + self.env["PATH"],
-                        BASE=base, HEAD=head, GITHUB_REPOSITORY="synthetic/test",
-                        GITHUB_OUTPUT=str(self.root / "lane"))
-        for requested, rows, expected in [
-            ("false", [], "application"),
-            ("true", [receipt], "tooling-only"),
-            ("true", [], None),
-            ("true", [dict(receipt, creator={"id": 123})], None),
-            ("true", [dict(receipt, description="tooling-only head=" + base)], None),
-            ("true", [dict(receipt, context=f"exo/tooling-only/{head}")], None),
-            ("true", [receipt, dict(receipt, id=2, state="failure")], None),
+        self.env["GITHUB_OUTPUT"] = str(self.root / "scope")
+        for flag in ["true", "false", "", "tooling-only"]:
+            scope = self.write("scope", "")
+            self.env["PRIVATE_RUNTIME"] = flag
+            result = self.invoke("bash", route)
+            self.assertEqual(result.returncode == 0, flag in ["true", "false"])
+            self.assertEqual(scope.read_text(), f"private_runtime={flag}\n" if result.returncode == 0 else "")
+        self.assertNotIn("tooling-only", workflow)
+        self.assertNotIn("/statuses", job)
+        self.assertIn("github.event.pull_request.number == 203", job)
+        for start, end, control, protected in [
+            ("  test:", "  migrations:", "exit 1", "./scripts/run-tests.sh"),
+            ("  visual-regression:", "  packaged-smoke:", "exit 1", "actions/checkout"),
+            ("  packaged-smoke:", "  verify-prepr-report:", "prepare-demo", "Build + pack"),
         ]:
-            self.env["TOOLING_REF"] = requested
-            self.write("statuses", json.dumps(rows))
-            lane = self.write("lane", "")
-            code = self.invoke("bash", route).returncode
-            self.assertEqual(code == 0, expected is not None)
-            self.assertEqual(lane.read_text(), f"lane={expected}\n" if expected else "")
+            section = workflow.split("\n" + start, 1)[1].split("\n" + end, 1)[0]
+            self.assertLess(section.index(control), section.index(protected))
+        full = workflow.split("\n  verify-prepr-report:", 1)[1]
+        self.assertIn("if: github.event_name == 'pull_request'\n", full)
+        self.assertIn('"$PR_HEAD_SHA" != "$MARKER_SHA"*', full)
 
     def test_ci_publishes_status_only(self):
         step = self.write("synthetic.sh", f"echo {CANARY}\necho {CANARY} >&2\nexit 9\n")

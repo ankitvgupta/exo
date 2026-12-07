@@ -5,6 +5,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -17,60 +20,28 @@ defaults:
 
 jobs:
   scope:
-    name: Verify validation scope
+    name: Identify restricted runtime checkout
     runs-on: ubuntu-latest
-    permissions:
-      statuses: read
+    permissions: {}
     outputs:
-      lane: ${{ steps.select.outputs.lane }}
+      private_runtime: ${{ steps.select.outputs.private_runtime }}
     steps:
       - id: select
         shell: bash
         env:
-          TOOLING_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'ankitvgupta/exo' && github.head_ref == 'capy/exo-7-publication-review' }}
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
-          GH_TOKEN: ${{ github.token }}
+          PRIVATE_RUNTIME: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'ankitvgupta/exo' && (github.event.pull_request.number == 203 || github.head_ref == 'capy/exo-7-publication-review')) || (github.event_name == 'workflow_dispatch' && github.ref_name == 'capy/exo-7-publication-review') }}
         run: |
-          set -euo pipefail
-          if [[ "$TOOLING_REF" != true ]]; then
-            echo 'lane=application' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          [[ "$BASE" =~ ^[0-9a-f]{40}$ && "$HEAD" =~ ^[0-9a-f]{40}$ ]]
-          # Only an independent maintainer status authorizes this exact base/head.
-          # PR prose, changed-path claims and the PR's own Actions token do not.
-          gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD/statuses?per_page=100" |
-            jq -e --arg context "exo/tooling-only/$BASE" --arg head "$HEAD" '
-              [.[] | select(.context == $context)] | max_by(.id) |
-              .description == ("tooling-only head=" + $head) and
-              .creator.id == 5473865 and .state == "success"
-            ' >/dev/null
-          echo 'lane=tooling-only' >> "$GITHUB_OUTPUT"
-
-  tooling:
-    name: Tooling-only canaries and build
-    needs: scope
-    if: needs.scope.outputs.lane == 'tooling-only'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - run: python3 scripts/test-mail-privacy.py
-      - run: npm ci
-      - run: npm run build
+          set -eu
+          case "$PRIVATE_RUNTIME" in true|false) ;; *) exit 1 ;; esac
+          echo "private_runtime=$PRIVATE_RUNTIME" >> "$GITHUB_OUTPUT"
 
   lint:
     name: Lint & Format
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
@@ -89,6 +60,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
@@ -108,6 +81,8 @@ jobs:
       NODE_OPTIONS: --max-old-space-size=4096
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
@@ -130,7 +105,6 @@ jobs:
 
   test:
     needs: scope
-    if: needs.scope.outputs.lane == 'application'
     name: Tests
     runs-on: ubuntu-latest
     env:
@@ -140,6 +114,8 @@ jobs:
       NODE_OPTIONS: --max-old-space-size=4096
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
@@ -178,16 +154,22 @@ jobs:
       - name: Build Electron app
         run: npm run build
 
-      - name: Run tests
-        run: ./scripts/run-tests.sh
-
       - name: Check synthetic privacy boundaries
         run: python3 scripts/test-mail-privacy.py
+
+      - name: Historical fixture coverage requires authorized private validation
+        if: needs.scope.outputs.private_runtime == 'true'
+        shell: bash
+        run: |
+          echo '::error::Full suite not verified: historical fixtures are not authorized for this review.'
+          exit 1
+
+      - name: Run tests
+        run: ./scripts/run-tests.sh
 
 
   migrations:
     needs: scope
-    if: needs.scope.outputs.lane == 'application'
     name: Migration Replay
     runs-on: ubuntu-latest
     env:
@@ -195,6 +177,8 @@ jobs:
       NODE_OPTIONS: --max-old-space-size=4096
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
@@ -217,11 +201,10 @@ jobs:
 
   visual-regression:
     needs: scope
-    if: needs.scope.outputs.lane == 'application'
     name: Visual Regression
     runs-on: ubuntu-latest
     # Regenerate baselines only on a reviewed synthetic local run.
-    continue-on-error: true
+    continue-on-error: ${{ needs.scope.outputs.private_runtime != 'true' }}
     # Pin the docker image version so font rendering stays stable across
     # CI runs. Bump deliberately when refreshing baselines.
     container:
@@ -233,7 +216,15 @@ jobs:
       ELECTRON_DISABLE_SANDBOX: 1
       NODE_OPTIONS: --max-old-space-size=4096
     steps:
+      - name: Historical visual baselines are not authorized for this review
+        if: needs.scope.outputs.private_runtime == 'true'
+        shell: bash
+        run: |
+          echo '::error::Historical visual comparison has not been verified.'
+          exit 1
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
@@ -254,7 +245,6 @@ jobs:
 
   packaged-smoke:
     needs: scope
-    if: needs.scope.outputs.lane == 'application'
     name: Packaged App Smoke
     runs-on: ubuntu-latest
     env:
@@ -264,6 +254,8 @@ jobs:
       NODE_OPTIONS: --max-old-space-size=4096
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
@@ -277,12 +269,21 @@ jobs:
           sudo apt-get install -y --no-install-recommends xvfb
           npx playwright install-deps chromium
 
+      - name: Select reviewed synthetic demo input
+        if: needs.scope.outputs.private_runtime == 'true'
+        run: bash scripts/ci-private-runtime.sh prepare-demo
+
       - name: Build + pack
         run: |
           npm run build
-          npm run pack
+          npm run pack -- --publish never
+
+      - name: Smoke test packaged binary offline with synthetic mail
+        if: needs.scope.outputs.private_runtime == 'true'
+        run: bash scripts/ci-private-runtime.sh packaged
 
       - name: Smoke test packaged binary
+        if: needs.scope.outputs.private_runtime != 'true'
         run: xvfb-run --auto-servernum npx playwright test --project=packaged
         env:
           EXO_PACKAGED_BINARY: release/linux-unpacked/exo
@@ -300,16 +301,19 @@ jobs:
     # PR context (github.event.pull_request.number is empty), so this
     # job would fail with a confusing red status on dispatched runs
     # (e.g., the visual-regression baseline regeneration).
-    if: github.event_name == 'pull_request' && needs.scope.outputs.lane == 'application'
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       pull-requests: read
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      PRIVATE_RUNTIME: ${{ needs.scope.outputs.private_runtime }}
       PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       PR_NUMBER: ${{ github.event.pull_request.number }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Inspect PR body for the marker block
         # Behavior:
@@ -344,6 +348,10 @@ jobs:
           # be a full one — quick mode is fine for iteration but doesn't
           # exercise the real-Gmail tests. Anything other than `full`
           # (the default) fails the gate.
+          if [[ "$PRIVATE_RUNTIME" == true && ( ! "$MARKER_SHA" =~ ^[0-9a-f]{7,40}$ || "$PR_HEAD_SHA" != "$MARKER_SHA"* ) ]]; then
+            echo "::error::Runtime validation must identify this head."
+            exit 1
+          fi
           MARKER_MODE=$(echo "$MARKER" | sed -n 's/.*mode=\([a-z-]*\).*/\1/p')
           if [ "$MARKER_MODE" != "full" ] && [ "$MARKER_MODE" != "full-sync" ]; then
             echo "::error::Expected a full pre-PR report."

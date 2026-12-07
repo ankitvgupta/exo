@@ -71,33 +71,13 @@ if (
   try {
     const head = execSync("git rev-parse HEAD", { cwd: REPO_ROOT }).toString().trim();
     if (!confirmedForkApplicationRun(head)) {
-      const read = async (path) => {
-        const res = await fetch(`https://api.github.com/repos/ankitvgupta/exo/${path}`, {
-          redirect: "error",
-          signal: AbortSignal.timeout(15000),
-        });
-        if (!res.ok) throw new Error();
-        return res.json();
-      };
-      const base = (await read("git/ref/heads/main")).object.sha;
-      if (!/^[0-9a-f]{40}$/.test(base)) throw new Error();
-      const rows = await read(`commits/${head}/statuses?per_page=100`);
-      const latest = rows
-        .filter((r) => r.context === `exo/tooling-only/${base}`)
-        .sort((a, b) => b.id - a.id)[0];
-      if (
-        latest?.creator?.id !== 5473865 ||
-        latest.state !== "success" ||
-        latest.description !== `tooling-only head=${head}`
-      )
-        throw new Error();
-      console.log(
-        `Verified tooling-only receipt for ${head}; no full application report generated.`,
+      console.error(
+        "Runtime dependencies changed: tooling receipts are not application validation. Full private verification is outstanding; no application phases or publisher ran.",
       );
-      process.exit(0);
+      process.exit(1);
     }
   } catch {
-    console.error("Missing or invalid independent tooling receipt; application phases not run.");
+    console.error("Fork identity could not be verified; application phases not run.");
     process.exit(1);
   }
 }

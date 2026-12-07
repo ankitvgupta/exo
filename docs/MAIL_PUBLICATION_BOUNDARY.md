@@ -37,36 +37,20 @@ still reach the legacy verifier's model before publication. Do not run that
 workflow with credentials or real data on the strength of this patch. The
 synthetic checks prove the Git and GitHub sinks, not a `mode=full` PASS.
 
-### Independent tooling-only receipt
+### Runtime verification
 
-Only the same-repository `capy/exo-7-publication-review` PR to `main` can
-select this lane. Outside the candidate checkout, a trusted operator verifies
-the actual base and head objects, the exact audited 11-path delta (all
-intermediate commits included), immutable file digests, fake Git/GitHub
-canaries and ordinary CLI checks. Only after they pass does the maintainer
-post a success status **on that head** with context `exo/tooling-only/<base>`.
-No PR-authored shell gets the maintainer credential. A different head or base
-needs a fresh verification; superseding the receipt with a failure revokes it.
+The original 11-path tooling receipt was valid only for its original base
+and head. This branch now includes runtime dependencies. CI does not read
+that receipt, issue a new tooling receipt, or bypass the application report.
+For this review the full report must identify the current head. A missing
+report is a failure. The reserved local pre-pr entry refuses to run the
+legacy historical/model/Gmail pipeline or publish a report on its behalf.
 
-The scope job reads only status metadata, without checking out PR code.
-A missing or untrusted receipt on the reserved branch fails closed. Other
-branches and forks take the ordinary application lane; a status or a line in
-a PR description cannot give them this exception. Lint, format, typecheck,
-audit and the independent Git-range check still run. The tooling lane builds
-and reruns fake publication checks instead of running mailbox tests or the
-legacy model-driven pre-PR command. It neither emits nor accepts a `full`
-marker for this scope. This workflow routing is not itself branch protection:
-no settings or merge permissions are changed by it.
-
-On this branch, `npm run pre-pr` checks the canonical repository’s public
-receipt before loading dotenv or starting any application phase. A missing,
-revoked or stale receipt is an error, not a reason to fall back to the live
-workflow. This post-open check only consumes the receipt; it cannot create it.
-
-A fork using the same reserved branch name can explicitly run the ordinary
-application lane with `npm run pre-pr -- --application-fork`. This requires
-`gh pr view` to confirm the current commit on an open cross-repository PR to
-the canonical main branch. A receipt failure never triggers this fallback.
-Failed application phases report the phase and exit code. Re-run the named
-phase in a private environment for diagnostics; raw child logs are deliberately
-not collected by this publisher.
+Hosted migration replay uses synthetic in-memory databases. Packaged smoke
+uses the digest-checked invented inbox and an isolated loopback network. The
+ordinary full test runner and historical visual comparisons fail explicitly
+before consuming unapproved fixtures. Partial checks do not stand in for
+those failures. The normal workflow for other application PRs is unchanged.
+A genuine fork using the reserved branch name may explicitly select its
+ordinary application run with `npm run pre-pr -- --application-fork`;
+the current PR must be confirmed as cross-repository first.
