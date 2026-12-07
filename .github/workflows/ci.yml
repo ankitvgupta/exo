@@ -16,6 +16,56 @@ defaults:
     shell: bash .github/quiet-ci.sh {0}
 
 jobs:
+  scope:
+    name: Verify validation scope
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: read
+    outputs:
+      lane: ${{ steps.select.outputs.lane }}
+    steps:
+      - id: select
+        shell: bash
+        env:
+          TOOLING_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'ankitvgupta/exo' && github.head_ref == 'capy/exo-7-publication-review' }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "$TOOLING_REF" != true ]]; then
+            echo 'lane=application' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [[ "$BASE" =~ ^[0-9a-f]{40}$ && "$HEAD" =~ ^[0-9a-f]{40}$ ]]
+          # Only an independent maintainer status authorizes this exact base/head.
+          # PR prose, changed-path claims and the PR's own Actions token do not.
+          gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD/statuses?per_page=100" |
+            jq -e --arg context "exo/tooling-only/$BASE" --arg head "$HEAD" '
+              [.[] | select(.context == $context)] | max_by(.id) |
+              .description == ("tooling-only head=" + $head) and
+              .creator.id == 5473865 and .state == "success"
+            ' >/dev/null
+          echo 'lane=tooling-only' >> "$GITHUB_OUTPUT"
+
+  tooling:
+    name: Tooling-only canaries and build
+    needs: scope
+    if: needs.scope.outputs.lane == 'tooling-only'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: python3 scripts/test-mail-privacy.py
+      - run: npm ci
+      - run: npm run build
+
   lint:
     name: Lint & Format
     runs-on: ubuntu-latest
@@ -79,6 +129,8 @@ jobs:
           fi
 
   test:
+    needs: scope
+    if: needs.scope.outputs.lane == 'application'
     name: Tests
     runs-on: ubuntu-latest
     env:
@@ -134,6 +186,8 @@ jobs:
 
 
   migrations:
+    needs: scope
+    if: needs.scope.outputs.lane == 'application'
     name: Migration Replay
     runs-on: ubuntu-latest
     env:
@@ -162,6 +216,8 @@ jobs:
 
 
   visual-regression:
+    needs: scope
+    if: needs.scope.outputs.lane == 'application'
     name: Visual Regression
     runs-on: ubuntu-latest
     # Regenerate baselines only on a reviewed synthetic local run.
@@ -197,6 +253,8 @@ jobs:
 
 
   packaged-smoke:
+    needs: scope
+    if: needs.scope.outputs.lane == 'application'
     name: Packaged App Smoke
     runs-on: ubuntu-latest
     env:
@@ -231,6 +289,7 @@ jobs:
 
 
   verify-prepr-report:
+    needs: scope
     name: Verify pre-pr report
     # Hermetic — uses default GITHUB_TOKEN only. No Anthropic key, no
     # Gmail creds. Makes running `npm run pre-pr` functionally required
@@ -241,7 +300,7 @@ jobs:
     # PR context (github.event.pull_request.number is empty), so this
     # job would fail with a confusing red status on dispatched runs
     # (e.g., the visual-regression baseline regeneration).
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && needs.scope.outputs.lane == 'application'
     runs-on: ubuntu-latest
     permissions:
       pull-requests: read

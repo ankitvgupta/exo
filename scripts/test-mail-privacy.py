@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -147,8 +148,67 @@ esac
             self.assertNotIn(CANARY, result.stdout + result.stderr)
             self.assertEqual((self.root / "mock-body").read_text(), "not-written")
             self.assertEqual((self.root / "mock-comment").read_text(), "not-written")
+    def test_reserved_branch_never_runs_application_prepr(self):
+        self.git("switch", "-qc", "capy/exo-7-publication-review")
+        head = self.git("rev-parse", "HEAD")
+        for file in ["scripts/pre-pr.mjs", "scripts/lib/agentic-helpers.mjs",
+                     "scripts/lib/pr-body-splice.mjs", "scripts/lib/pr-comment-upsert.mjs"]:
+            dest = self.root / file
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / file, dest)
+        # Reading either of these directories as a dotenv file would throw.
+        (self.root / ".env").mkdir()
+        (self.root / ".env.local").mkdir()
+        self.write("stub.mjs", """
+import {readFileSync} from "node:fs";
+globalThis.fetch = async url => {
+  const prefix = "https://api.github.com/repos/ankitvgupta/exo/";
+  if (url === prefix + "git/ref/heads/main") return Response.json({object:{sha:process.env.BASE}});
+  if (url === prefix + "commits/" + process.env.HEAD + "/statuses?per_page=100")
+    return Response.json(JSON.parse(readFileSync("statuses")));
+  throw Error("unexpected destination");
+};
+""")
+        self.env.update(BASE=self.base, HEAD=head)
+        receipt = {"id": 1, "context": f"exo/tooling-only/{self.base}", "state": "success",
+                   "description": f"tooling-only head={head}", "creator": {"id": 5473865}}
+        for rows, code in [([], 1), ([receipt], 0),
+                           ([receipt, dict(receipt, id=2, state="failure")], 1),
+                           ([dict(receipt, creator={"id": 1})], 1)]:
+            self.write("statuses", json.dumps(rows))
+            result = self.invoke("node", "--import", "./stub.mjs", "scripts/pre-pr.mjs")
+            self.assertEqual(result.returncode, code)
+            self.assertFalse((self.root / ".pre-pr-report.md").exists())
 
-
+    def test_scope_requires_current_independent_receipt(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        job = workflow.split("\n  scope:\n", 1)[1].split("\n  tooling:\n", 1)[0]
+        route = self.write("route.sh", textwrap.dedent(job.split("        run: |\n", 1)[1]))
+        head = "1" * 40
+        base = "2" * 40
+        receipt = {"id": 1, "context": f"exo/tooling-only/{base}", "creator": {"id": 5473865},
+                   "state": "success", "description": f"tooling-only head={head}"}
+        self.write("bin/gh", '#!/bin/sh\n[ "$1" = api ] && '
+                   '[ "$2" = "repos/$GITHUB_REPOSITORY/commits/$HEAD/statuses?per_page=100" ] '
+                   '&& cat statuses\n').chmod(0o755)
+        self.env.update(PATH=str(self.root / "bin") + ":" + self.env["PATH"],
+                        BASE=base, HEAD=head, GITHUB_REPOSITORY="synthetic/test",
+                        GITHUB_OUTPUT=str(self.root / "lane"))
+        for requested, rows, expected in [
+            ("false", [], "application"),
+            ("true", [receipt], "tooling-only"),
+            ("true", [], None),
+            ("true", [dict(receipt, creator={"id": 123})], None),
+            ("true", [dict(receipt, description="tooling-only head=" + base)], None),
+            ("true", [dict(receipt, context=f"exo/tooling-only/{head}")], None),
+            ("true", [receipt, dict(receipt, id=2, state="failure")], None),
+        ]:
+            self.env["TOOLING_REF"] = requested
+            self.write("statuses", json.dumps(rows))
+            lane = self.write("lane", "")
+            code = self.invoke("bash", route).returncode
+            self.assertEqual(code == 0, expected is not None)
+            self.assertEqual(lane.read_text(), f"lane={expected}\n" if expected else "")
 
     def test_ci_publishes_status_only(self):
         step = self.write("synthetic.sh", f"echo {CANARY}\necho {CANARY} >&2\nexit 9\n")
@@ -158,8 +218,6 @@ esac
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         self.assertIn("shell: bash .github/quiet-ci.sh {0}", workflow)
         self.assertNotIn("upload-artifact", workflow)
-
-
 
 
 if __name__ == "__main__":

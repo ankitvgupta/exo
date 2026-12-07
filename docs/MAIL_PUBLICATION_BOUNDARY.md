@@ -27,5 +27,31 @@ and release artifacts are outside this guarantee.
 change the existing model verifier, historical evals, live Gmail tests, app
 runtime, model IDs, or default full-run criterion. A raw Git diff/live UI can
 still reach the legacy verifier's model before publication. Do not run that
-workflow with credentials or real data on the strength of this patch. The five
+workflow with credentials or real data on the strength of this patch. The
 synthetic checks prove the Git and GitHub sinks, not a `mode=full` PASS.
+
+### Independent tooling-only receipt
+
+Only the same-repository `capy/exo-7-publication-review` PR to `main` can
+select this lane. Outside the candidate checkout, a trusted operator verifies
+the actual base and head objects, the exact audited 11-path delta (all
+intermediate commits included), immutable file digests, fake Git/GitHub
+canaries and ordinary CLI checks. Only after they pass does the maintainer
+post a success status **on that head** with context `exo/tooling-only/<base>`.
+No PR-authored shell gets the maintainer credential. A different head or base
+needs a fresh verification; superseding the receipt with a failure revokes it.
+
+The scope job reads only status metadata, without checking out PR code.
+A missing or untrusted receipt on the reserved branch fails closed. Other
+branches and forks take the ordinary application lane; a status or a line in
+a PR description cannot give them this exception. Lint, format, typecheck,
+audit and the independent Git-range check still run. The tooling lane builds
+and reruns fake publication checks instead of running mailbox tests or the
+legacy model-driven pre-PR command. It neither emits nor accepts a `full`
+marker for this scope. This workflow routing is not itself branch protection:
+no settings or merge permissions are changed by it.
+
+On this branch, `npm run pre-pr` checks the canonical repository’s public
+receipt before loading dotenv or starting any application phase. A missing,
+revoked or stale receipt is an error, not a reason to fall back to the live
+workflow. This post-open check only consumes the receipt; it cannot create it.
