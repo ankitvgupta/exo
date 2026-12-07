@@ -32,6 +32,7 @@ import {
   getCallHistory,
 } from "../services/llm-service";
 import { prefetchService } from "../services/prefetch-service";
+import { localOllamaRuntime } from "../services/local-ollama-runtime";
 import { agentCoordinator } from "../agents/agent-coordinator";
 import {
   getSenderProfile,
@@ -425,6 +426,12 @@ export function registerSettingsIpc(): void {
         };
       }
       getStore().set("config", newConfig);
+      if (
+        currentConfig.localAnalysisModel !== undefined &&
+        newConfig.localAnalysisModel === undefined
+      ) {
+        localOllamaRuntime.stop();
+      }
 
       // If githubToken changed, propagate to auto-updater immediately
       if ("githubToken" in config) {

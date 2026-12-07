@@ -1,8 +1,10 @@
-import { Agent, request, type IncomingMessage } from "node:http";
+import { lt } from "semver";
 import { z } from "zod";
 import { UNTRUSTED_DATA_INSTRUCTION, wrapUntrustedEmail } from "../../shared/prompt-safety";
 import type { AnalysisResult, Email } from "../../shared/types";
 import { stripQuotedContent } from "./strip-quoted-content";
+import { LocalDecisionUnavailable, localOllamaRuntime } from "./local-ollama-runtime";
+import { requestOllama } from "./ollama-loopback";
 
 const manifests = {
   "tev1:latest": "7954dce22bc6c29c3b119656207681d12cb34434fed7caa086bfbc919bef0740",
@@ -30,40 +32,21 @@ type Transport = (
   payload?: { model: Model; state: string; questions: typeof questions },
 ) => Promise<unknown>;
 
-// A private Agent never consults the process-wide proxy-aware global Agent.
-const agent = new Agent();
-const localRequest: Transport = async (path, signal, payload) => {
-  const response = await new Promise<IncomingMessage>((resolve, reject) => {
-    const req = request(
-      {
-        hostname: "127.0.0.1",
-        port: 11434,
-        path,
-        method: payload ? "POST" : "GET",
-        agent,
-        signal,
-        headers: payload ? { "Content-Type": "application/json" } : {},
-      },
-      resolve,
-    );
-    req.on("error", reject);
-    req.end(payload ? JSON.stringify(payload) : undefined);
-  });
-  try {
-    if (response.statusCode !== 200) throw new Error("Unexpected HTTP status");
-    const chunks: Buffer[] = [];
-    let size = 0;
-    for await (const chunk of response) {
-      if (!Buffer.isBuffer(chunk)) throw new Error("Invalid body");
-      size += chunk.byteLength;
-      if (size > 1024 * 1024) throw new Error("Oversized response");
-      chunks.push(chunk);
+function installedOllama(model: Model): Transport {
+  return async (path, signal, payload) => {
+    if (path === "/api/tags") {
+      const running = await localOllamaRuntime.ensureReady();
+      const minimum = model === "d1:2b" ? "0.40.12" : "0.40.4";
+      if (lt(running, minimum)) {
+        localOllamaRuntime.stop();
+        throw new LocalDecisionUnavailable(
+          `Ollama ${minimum} or later is required for ${model}. Update Ollama and retry.`,
+        );
+      }
     }
-    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  } finally {
-    response.destroy();
-  }
-};
+    return requestOllama(path, signal, payload);
+  };
+}
 
 const installed = z.object({
   models: z.array(
@@ -108,12 +91,10 @@ function state(email: Email, userEmail?: string): string {
   ].join("\n\n");
 }
 
-export class LocalDecisionUnavailable extends Error {}
-
 export class LocalDecisionAnalyzer {
   constructor(
     private readonly model: Model,
-    private readonly transport: Transport = localRequest,
+    private readonly transport: Transport = installedOllama(model),
   ) {}
 
   async analyze(email: Email, userEmail?: string, _accountId?: string): Promise<AnalysisResult> {
@@ -121,7 +102,8 @@ export class LocalDecisionAnalyzer {
     const call = async (...args: Parameters<Transport>) => {
       try {
         return await this.transport(...args);
-      } catch {
+      } catch (error) {
+        if (error instanceof LocalDecisionUnavailable) throw error;
         throw new LocalDecisionUnavailable(
           signal.aborted
             ? "Local analysis timed out. Check Ollama and try again."

@@ -2,6 +2,7 @@ import { EventEmitter } from "events";
 import { app } from "electron";
 import { autoUpdater, type UpdateInfo } from "electron-updater";
 import { closeDatabase } from "../db";
+import { localOllamaRuntime } from "./local-ollama-runtime";
 import { createLogger } from "./logger";
 
 const log = createLogger("auto-updater");
@@ -190,6 +191,7 @@ class AutoUpdateService extends EventEmitter {
   quitAndInstall(): void {
     // Flush WAL and close DB before quitting — quitAndInstall can
     // force-kill the process, bypassing the before-quit handler.
+    localOllamaRuntime.shutdown();
     closeDatabase();
     autoUpdater.quitAndInstall();
   }

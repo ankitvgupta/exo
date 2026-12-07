@@ -1535,12 +1535,14 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
                         </div>
                         {localModel && (
                           <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                            All accounts use this local model for email triage, including background
-                            analysis. Install it separately; Exo won’t download it or switch to a
-                            cloud provider if it’s unavailable. Local triage ignores custom prompts
-                            and learned preferences and doesn’t generate a reason. Choose your saved
-                            provider ({provider === "anthropic" ? "Anthropic" : "Ollama Cloud"}) to
-                            use your previous settings again.
+                            This model handles email triage for all accounts, not drafts or sender
+                            lookup. Install Ollama and the supported model separately. On first use,
+                            Exo reuses Ollama at 127.0.0.1:11434 or starts the installed CLI if the
+                            service isn’t running. It won’t install software, download models, or
+                            fall back to the cloud. Local triage ignores custom prompts and learned
+                            preferences and doesn’t generate a reason. Choose your saved provider (
+                            {provider === "anthropic" ? "Anthropic" : "Ollama Cloud"}) to use your
+                            previous settings again.
                           </p>
                         )}
                         {isBackgroundAgentRow &&

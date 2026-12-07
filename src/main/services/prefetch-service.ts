@@ -1,5 +1,5 @@
 import { analyzeInboxEmail } from "./analyze-inbox-email";
-import { LocalDecisionUnavailable } from "./local-decision-analyzer";
+import { LocalDecisionUnavailable } from "./local-ollama-runtime";
 import { ArchiveReadyAnalyzer } from "./archive-ready-analyzer";
 import {
   getEmail,

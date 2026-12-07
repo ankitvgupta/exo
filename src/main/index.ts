@@ -6,6 +6,7 @@ import Store from "electron-store";
 
 import { getDataDir } from "./data-dir";
 import { createLogger, closeLogs } from "./services/logger";
+import { localOllamaRuntime } from "./services/local-ollama-runtime";
 
 const log = createLogger("app");
 
@@ -642,6 +643,7 @@ const walCheckpointInterval = setInterval(() => {
 // Without this, infrequent writes (e.g. memories) can be stranded in the
 // WAL file and lost if the file is corrupted or removed during an update.
 app.on("before-quit", () => {
+  localOllamaRuntime.shutdown();
   // Stop all interval-based services before closing the DB —
   // otherwise their timers fire after the DB is gone and crash.
   clearInterval(walCheckpointInterval);

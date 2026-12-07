@@ -1,0 +1,41 @@
+import { Agent, request, type IncomingMessage } from "node:http";
+
+// A private Agent never consults the process-wide proxy-aware global Agent.
+const agent = new Agent();
+
+export async function requestOllama(
+  path: "/api/version" | "/api/tags" | "/v1/systemone",
+  signal: AbortSignal,
+  payload?: object,
+): Promise<unknown> {
+  const response = await new Promise<IncomingMessage>((resolve, reject) => {
+    const req = request(
+      {
+        hostname: "127.0.0.1",
+        port: 11434,
+        path,
+        method: payload ? "POST" : "GET",
+        agent,
+        signal,
+        headers: payload ? { "Content-Type": "application/json" } : {},
+      },
+      resolve,
+    );
+    req.on("error", reject);
+    req.end(payload ? JSON.stringify(payload) : undefined);
+  });
+  try {
+    if (response.statusCode !== 200) throw new Error("Unexpected HTTP status");
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of response) {
+      if (!Buffer.isBuffer(chunk)) throw new Error("Invalid body");
+      size += chunk.byteLength;
+      if (size > 1024 * 1024) throw new Error("Oversized response");
+      chunks.push(chunk);
+    }
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } finally {
+    response.destroy();
+  }
+}
