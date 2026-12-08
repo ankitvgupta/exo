@@ -1,0 +1,17 @@
+{
+  "id": "scheduling-001",
+  "description": "Invented analyzer case 8",
+  "email": {
+    "id": "synth-8",
+    "threadId": "synth-thread-8",
+    "from": "writer8@fixture.invalid",
+    "to": "recipient@fixture.invalid",
+    "subject": "Pick a planning time",
+    "body": "Would Wednesday at ten or Thursday at two suit you for the planning meeting? Let me know which one works.",
+    "date": "2030-01-08T10:00:00Z",
+    "snippet": "Would Wednesday at ten or Thursday at two sui"
+  },
+  "expected": {
+    "needs_reply": true
+  }
+}

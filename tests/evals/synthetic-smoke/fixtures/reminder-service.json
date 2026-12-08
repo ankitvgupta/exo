@@ -1,0 +1,17 @@
+{
+  "id": "reminder-service-001",
+  "description": "Invented analyzer case 7",
+  "email": {
+    "id": "synth-7",
+    "threadId": "synth-thread-7",
+    "from": "reminder7@fixture.invalid",
+    "to": "recipient@fixture.invalid",
+    "subject": "Outstanding response reminder",
+    "body": "You asked this reminder service to return a pending conversation if nobody answered. There has been no response; your follow-up is still outstanding.",
+    "date": "2030-01-07T10:00:00Z",
+    "snippet": "You asked this reminder service to return a p"
+  },
+  "expected": {
+    "needs_reply": true
+  }
+}

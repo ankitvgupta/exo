@@ -74,3 +74,11 @@ scripts/.agentic-runs/
 
 # Pre-PR local report (gitignored, injected into PR body)
 .pre-pr-report.md
+.private-test-output/
+analysis-benchmark-results.json
+blob-report/
+*.har
+*.eml
+*.mbox
+*.sqlite
+*.db-shm

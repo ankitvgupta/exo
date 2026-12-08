@@ -4,12 +4,12 @@
  * Loads fixtures, runs each through EmailAnalyzer, scores deterministically,
  * compares against baseline, and outputs a report.
  *
- * Usage: npx tsx tests/evals/runner.ts [--update-baseline]
+ * Usage: npx tsx tests/evals/runner.ts [--update-baseline | --verified-synthetic]
  *
  * Exit code 1 if any regression detected vs baseline.
  */
 
-import { readFileSync, readdirSync, writeFileSync } from "fs";
+import { readFileSync, readdirSync, writeFileSync, writeSync } from "fs";
 import { join } from "path";
 import { EmailAnalyzer } from "../../src/main/services/email-analyzer";
 import type { Email, AnalysisResult } from "../../src/shared/types";
@@ -50,10 +50,12 @@ interface Baseline {
 const FIXTURES_DIR = join(import.meta.dirname, "fixtures");
 const BASELINE_PATH = join(import.meta.dirname, "baseline.json");
 
-export function loadFixtures(): EvalFixture[] {
-  const files = readdirSync(FIXTURES_DIR).filter((f) => f.endsWith(".json"));
+export function loadFixtures(directory = FIXTURES_DIR): EvalFixture[] {
+  const files = readdirSync(directory)
+    .filter((f) => f.endsWith(".json"))
+    .sort();
   return files.map((f) => {
-    const raw = readFileSync(join(FIXTURES_DIR, f), "utf-8");
+    const raw = readFileSync(join(directory, f), "utf-8");
     return JSON.parse(raw) as EvalFixture;
   });
 }
@@ -74,26 +76,24 @@ function saveBaseline(scores: Record<string, number>): void {
 
 // --- Runner ---
 
-async function runEval(fixtures: EvalFixture[]): Promise<EvalReport> {
+export async function runEval(
+  fixtures: EvalFixture[],
   // Pass the app's actual default analysis model. Constructing with no args
   // falls back to the retired legacy default (claude-sonnet-4-20250514 → 404).
-  const analyzer = new EmailAnalyzer(resolveModelId(DEFAULT_MODEL_CONFIG.analysis));
+  analyzer: Pick<EmailAnalyzer, "analyze"> = new EmailAnalyzer(
+    resolveModelId(DEFAULT_MODEL_CONFIG.analysis),
+  ),
+  onScored?: (valid: boolean, correct: boolean) => void,
+): Promise<EvalReport> {
   const results: EvalReport["results"] = [];
   const regressions: string[] = [];
   const baseline = loadBaseline();
 
   for (const fixture of fixtures) {
-    let actual: AnalysisResult;
-    try {
-      actual = await analyzer.analyze(fixture.email);
-    } catch (err) {
-      // Treat API errors as a zero score rather than crashing the whole run
-      const errMsg = err instanceof Error ? err.message : String(err);
-      console.error(`  FAIL [${fixture.id}]: ${errMsg}`);
-      actual = { needs_reply: !fixture.expected.needs_reply, reason: `Error: ${errMsg}` };
-    }
+    const actual = await analyzer.analyze(fixture.email);
 
     const scored = scoreDeterministic(fixture.id, actual, fixture.expected);
+    onScored?.(isValidPrediction(actual), scored.needs_reply_correct);
 
     // Check for regression against baseline
     if (baseline.generated_at !== null && fixture.id in baseline.scores) {
@@ -121,6 +121,10 @@ async function runEval(fixtures: EvalFixture[]): Promise<EvalReport> {
 }
 
 // --- Output ---
+
+function isValidPrediction(actual: AnalysisResult): boolean {
+  return actual.reason !== "Failed to parse analysis - skipping for safety";
+}
 
 function printReport(report: EvalReport): void {
   console.log("\n=== Email Analysis Eval Report ===\n");
@@ -151,15 +155,46 @@ function printReport(report: EvalReport): void {
 
 async function main(): Promise<void> {
   const updateBaseline = process.argv.includes("--update-baseline");
-
-  const fixtures = loadFixtures();
+  const verifiedSynthetic = process.argv.includes("--verified-synthetic");
+  if (verifiedSynthetic && updateBaseline) {
+    throw new Error("Cannot update the historical baseline using synthetic inputs");
+  }
+  const syntheticDir = join(import.meta.dirname, "synthetic-smoke");
+  const fixtures = loadFixtures(verifiedSynthetic ? join(syntheticDir, "fixtures") : FIXTURES_DIR);
+  if (
+    verifiedSynthetic &&
+    (fixtures.length !== 8 || new Set(fixtures.map((f) => f.id)).size !== 8)
+  ) {
+    throw new Error("Expected eight distinct verified synthetic cases");
+  }
   if (fixtures.length === 0) {
     console.error("No fixtures found in", FIXTURES_DIR);
     process.exit(1);
   }
 
   console.log(`Running ${fixtures.length} eval fixtures...`);
-  const report = await runEval(fixtures);
+  const analyzer = verifiedSynthetic
+    ? new EmailAnalyzer(
+        resolveModelId(DEFAULT_MODEL_CONFIG.analysis),
+        readFileSync(join(syntheticDir, "teaching.txt"), "utf8"),
+      )
+    : undefined;
+  const sendStatus = verifiedSynthetic && process.argv.includes("--case-status-fd=3");
+  const report = await runEval(
+    fixtures,
+    analyzer,
+    sendStatus
+      ? (valid, correct) => writeSync(3, Buffer.from([Number(valid) * 2 + Number(correct)]))
+      : undefined,
+  );
+
+  if (verifiedSynthetic) {
+    const valid = report.results.filter(({ actual }) => isValidPrediction(actual)).length;
+    const correct = report.results.filter(({ needs_reply_correct }) => needs_reply_correct).length;
+    console.log(`Verified synthetic analyzer: ${valid}/8 valid, ${correct}/8 correct`);
+    if (valid !== 8 || correct !== 8 || report.regressions.length !== 0) process.exitCode = 1;
+    return;
+  }
 
   printReport(report);
 

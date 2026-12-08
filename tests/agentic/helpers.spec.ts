@@ -12,11 +12,98 @@
 import { test, expect } from "@playwright/test";
 import {
   extractFinalJson,
+  terminalVerification,
   summarizeToolCalls,
   renderReportMd,
   isNoUiSurfaceDiff,
   // @ts-expect-error — .mjs without type declarations; helpers are pure JS.
 } from "../../scripts/lib/agentic-helpers.mjs";
+import {
+  attachedVerification,
+  editorLockChanges,
+  readAttachedDiffScope,
+  // @ts-expect-error — .mjs without type declarations.
+} from "../../scripts/lib/agentic-scope.mjs";
+import { Readable } from "node:stream";
+
+test("only a changed resolved Compose editor version adds bounded UI context", async () => {
+  const lock = (core: string, pm: string, unrelated: string) => ({
+    packages: {
+      "node_modules/@tiptap/core": { version: core, resolved: "not model input" },
+      "node_modules/@tiptap/pm": { version: pm },
+      "node_modules/other": { version: unrelated },
+    },
+  });
+  const old = lock("1.2.3", "1.2.3", "4.0.0");
+  expect(editorLockChanges(old, lock("1.2.3", "1.2.3", "5.0.0"))).toEqual([]);
+  const changes = editorLockChanges(old, lock("1.2.4", "1.2.3", "5.0.0"));
+  expect(changes).toEqual([{ name: "@tiptap/core", from: "1.2.3", to: "1.2.4" }]);
+  const scope = {
+    sha: "a".repeat(40),
+    base: "b".repeat(40),
+    files: "package-lock.json",
+    patch: "diff --git a/package-lock.json b/package-lock.json",
+    shortstat: "1 file changed",
+    editorChanges: changes,
+  };
+  const read = (data: unknown) => readAttachedDiffScope(Readable.from([JSON.stringify(data)]));
+  expect(await read(scope)).toEqual(scope);
+  await expect(
+    read({ ...scope, editorChanges: [{ ...changes[0], to: "untrusted text" }] }),
+  ).rejects.toThrow();
+  await expect(
+    read({ ...scope, editorChanges: [{ ...changes[0], name: "other" }] }),
+  ).rejects.toThrow();
+});
+
+test("a verification pass needs a complete terminal result and an actual UI observation", () => {
+  const result = {
+    subtype: "success",
+    is_error: false,
+    stop_reason: "end_turn",
+    num_turns: 2,
+    total_cost_usd: 0.01,
+    result: JSON.stringify({
+      verdict: "pass",
+      summary: "category=B. Observed the invented row.",
+      anomalies: [],
+    }),
+  };
+  expect(terminalVerification(result, true, 1.5).verdict).toBe("pass");
+  expect(() => terminalVerification(result, false, 1.5)).toThrow();
+  expect(() => terminalVerification(null, true, 1.5)).toThrow();
+  for (const change of [
+    { subtype: "error_max_turns" },
+    { subtype: "error_max_budget_usd" },
+    { is_error: true },
+    { stop_reason: "max_tokens" },
+    { result: "" },
+    { result: '{"verdict":"pass"}' },
+    { result: `${result.result}\nunfinished {"verdict":` },
+    { total_cost_usd: 0 },
+  ]) {
+    expect(() => terminalVerification({ ...result, ...change }, true, 1.5)).toThrow();
+  }
+});
+
+test("a supplied Git scope can only drive a demo attachment, and invalid input stays private", async () => {
+  const flags = ["--attach-cdp", "--diff-stdin"];
+  expect(attachedVerification(flags, "verify-diff", "demo", "9223")).toBe(true);
+  for (const data of ["real", "auto"]) {
+    expect(() => attachedVerification(flags, "verify-diff", data, "9223")).toThrow();
+  }
+  expect(() => attachedVerification(flags, "explore", "demo", "9223")).toThrow();
+  expect(() => attachedVerification(flags, "verify-diff", "demo", "auto")).toThrow();
+  for (const flag of flags) {
+    expect(() => attachedVerification([flag], "verify-diff", "demo", "9223")).toThrow();
+  }
+  await expect(readAttachedDiffScope(Readable.from(["invented-invalid-input"]))).rejects.toThrow(
+    /^Invalid attached Git scope$/,
+  );
+  await expect(readAttachedDiffScope(Readable.from([Buffer.alloc(600_000)]))).rejects.toThrow(
+    /^Attached Git scope is too large$/,
+  );
+});
 
 test.describe("extractFinalJson", () => {
   test("finds a clean trailing JSON object", () => {

@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
 import type { useAppStore } from "../../src/renderer/store";
 import type { DashboardEmail } from "../../src/shared/types";
+import { openReadInboxThread } from "../real-gmail/helpers/open-read-thread";
 import { launchElectronApp, closeApp, waitForEmailListReady } from "./launch-helpers";
 
 test("large inbox stays virtualized while switching accounts and searching", async ({}, testInfo) => {
@@ -97,6 +98,64 @@ test("large inbox stays virtualized while switching accounts and searching", asy
     await expect(page.locator('[data-thread-id^="perf-a-"]').first()).toBeVisible();
     expect(await counters.evaluate((value) => value.legacyFetches)).toBe(0);
     await counters.dispose();
+  } finally {
+    await closeApp(app);
+  }
+});
+
+test("opening an already-read thread scans beyond the virtual window without marking mail read", async ({}, testInfo) => {
+  const { app, page } = await launchElectronApp({ workerIndex: testInfo.workerIndex });
+  try {
+    await waitForEmailListReady(page);
+    const writes = await app.evaluateHandle(({ ipcMain }) => {
+      const count = { readsChanged: 0 };
+      ipcMain.removeHandler("emails:set-read");
+      ipcMain.handle("emails:set-read", () => {
+        count.readsChanged++;
+        return { success: true };
+      });
+      return count;
+    });
+    const setInbox = (lastIsRead: boolean) =>
+      page.evaluate((lastIsRead) => {
+        const store = (window as typeof window & { __ZUSTAND_STORE__: typeof useAppStore })
+          .__ZUSTAND_STORE__;
+        const { accounts, currentAccountId } = store.getState();
+        const accountId = currentAccountId ?? accounts[0].id;
+        const emails: DashboardEmail[] = Array.from({ length: 96 }, (_, i) => ({
+          id: `virtual-email-${i}`,
+          threadId: `virtual-thread-${i}`,
+          accountId,
+          from: "sender@example.test",
+          to: "me@example.test",
+          subject: `Thread ${i}`,
+          date: new Date(Date.UTC(2026, 0, 1) - i * 60_000).toISOString(),
+          snippet: "Virtual inbox fixture",
+          body: `Body of virtual conversation ${i}`,
+          labelIds: lastIsRead && i === 95 ? ["INBOX"] : ["INBOX", "UNREAD"],
+        }));
+        store.setState({
+          emails,
+          currentSplitId: null,
+          selectedEmailId: null,
+          selectedThreadId: null,
+          viewMode: "split",
+        });
+      }, lastIsRead);
+
+    await setInbox(false);
+    const firstRow = page.locator('[data-thread-id="virtual-thread-0"]');
+    await expect(firstRow).toBeVisible();
+    await expect(openReadInboxThread(page)).rejects.toThrow(
+      "Cached inbox requires an already-read thread",
+    );
+    await expect(firstRow).toBeVisible();
+
+    await setInbox(true);
+    await expect(page.locator('[data-thread-id="virtual-thread-95"]')).toHaveCount(0);
+    await openReadInboxThread(page);
+    await expect(page.getByText("Body of virtual conversation 95", { exact: true })).toBeVisible();
+    expect(await writes.evaluate((count) => count.readsChanged)).toBe(0);
   } finally {
     await closeApp(app);
   }
