@@ -1,4 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 const repository = "ankitvgupta/exo";
 const roles = {
@@ -7,6 +10,35 @@ const roles = {
   "agentic-verify": "agentic",
   "real-gmail:cached": "gmail",
 };
+
+export function analyzerOutcomes(ids, bits) {
+  if (
+    !Buffer.isBuffer(bits) ||
+    bits.length > ids.length ||
+    !bits.every((byte) => byte <= 3) ||
+    new Set(ids).size !== ids.length ||
+    !ids.every((id) => typeof id === "string" && /^[a-z0-9-]{1,64}$/.test(id))
+  )
+    throw new Error("Invalid analyzer diagnostic");
+  return ids.map((id, index) =>
+    index < bits.length
+      ? { id, valid: Boolean(bits[index] & 2), correct: Boolean(bits[index] & 1) }
+      : { id, valid: null, correct: null },
+  );
+}
+
+export function analyzerCommand(command, argv) {
+  // FD 3 carries one two-bit result per case. Ordinary stdout/stderr never leave the guest.
+  return [
+    "sh",
+    "-c",
+    'exec "$@" 3>&1 >/dev/null 2>&1',
+    "analyzer",
+    command,
+    ...argv,
+    "--case-status-fd=3",
+  ];
+}
 
 const evalRuntime = [
   "package.json",
@@ -56,7 +88,7 @@ const sourcePaths = {
   ],
   gmail: [
     "tests/real-gmail/cached-mode.spec.ts",
-    "tests/real-gmail/helpers/test-account.ts",
+    "tests/real-gmail/helpers",
     "playwright.config.ts",
   ],
 };
@@ -154,12 +186,37 @@ export function isolatedPrePr(cwd) {
     run(phase, command, argv, input) {
       const id = workers.get(phase);
       if (!id) throw new Error("Unknown verification phase");
-      return spawnSync("docker", ["exec", "-i", "--workdir", "/repo", id, command, ...argv], {
+      const capture = phase === "eval:analyzer";
+      const args = capture ? analyzerCommand(command, argv) : [command, ...argv];
+      const result = spawnSync("docker", ["exec", "-i", "--workdir", "/repo", id, ...args], {
         cwd,
-        stdio: ["pipe", "ignore", "ignore"],
+        stdio: ["pipe", capture ? "pipe" : "ignore", "ignore"],
         input,
+        maxBuffer: 1024,
         timeout: 25 * 60_000,
       });
+      if (capture) {
+        try {
+          const dir = "tests/evals/synthetic-smoke/fixtures";
+          const files = git("ls-tree", "-r", "--name-only", head, "--", dir)
+            .split("\n")
+            .filter((path) => path.endsWith(".json"))
+            .sort();
+          const ids = files.map((file) => JSON.parse(git("show", `${head}:${file}`)).id);
+          const cases = analyzerOutcomes(ids, result.stdout);
+          const out = join(cwd, "scripts", ".agentic-runs");
+          mkdirSync(out, { recursive: true, mode: 0o700 });
+          const file = join(out, `${head}-${randomUUID()}-analyzer-outcomes.json`);
+          writeFileSync(file, JSON.stringify({ head, exit: result.status, cases }), {
+            mode: 0o600,
+            flag: "wx",
+          });
+          console.log(`Local analyzer case outcomes: ${file}`);
+        } catch {
+          console.error("Local analyzer diagnostics unavailable; phase status unchanged.");
+        }
+      }
+      return result;
     },
   };
 }

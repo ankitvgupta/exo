@@ -23,7 +23,7 @@ import {
 } from "@playwright/test";
 import path from "path";
 import { fileURLToPath } from "url";
-import type { useAppStore } from "../../src/renderer/store";
+import { openReadInboxThread } from "./helpers/open-read-thread";
 import { requiredEnvCheck, pingAccount, makeRunId, getGmail } from "./helpers/test-account";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -132,33 +132,7 @@ test.describe("Real-Gmail Layer 9a — cached .dev-data", () => {
   });
 
   test("opening a thread shows the message body", async () => {
-    // Opening an unread inbox thread marks it read on Gmail. Require an
-    // already-read fixture rather than changing another message or skipping.
-    const readThread = await page.evaluateHandle(() => {
-      const store = (window as Window & { __ZUSTAND_STORE__: typeof useAppStore })
-        .__ZUSTAND_STORE__;
-      const isRead = (button: HTMLButtonElement) => {
-        const id = button.parentElement?.dataset.threadId;
-        const messages = store.getState().emails.filter((email) => email.threadId === id);
-        return (
-          messages.length > 0 &&
-          messages.every(({ labelIds }) => labelIds && !labelIds.includes("UNREAD"))
-        );
-      };
-      const buttons = document.querySelectorAll<HTMLButtonElement>("div[data-thread-id] > button");
-      const button = Array.from(buttons).find((row) => row.checkVisibility() && isRead(row));
-      if (!button) throw new Error("Cached inbox requires an already-read thread");
-      // A background sync can change labels while Playwright waits for the click.
-      button.addEventListener(
-        "click",
-        (event) => {
-          if (!isRead(button)) event.stopImmediatePropagation();
-        },
-        { capture: true, once: true },
-      );
-      return button;
-    });
-    await readThread.click();
+    await openReadInboxThread(page);
     const loadedBody = page.locator(
       '[data-ph-no-capture] > .whitespace-pre-wrap, iframe[title="Email content"]',
     );

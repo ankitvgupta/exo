@@ -61,7 +61,10 @@ mailbox contents to the agentic verifier. A mock, a live test against a
 different head, or a deny-only rehearsal is not a full pass.
 
 Only the generated phase names, outcomes, timing, scope and commit go into
-the guarded PR body. CI checks the restricted PR's marker SHA, full mode and
+the guarded PR body. For analyzer triage the controller also keeps a local
+`scripts/.agentic-runs/*-analyzer-outcomes.json`: approved fixture IDs and
+valid/correct bits, or null for cases without a completed prediction. Model
+text and reasons are not captured. CI checks the restricted PR's marker SHA, full mode and
 PASS verdict. **CI does not rerun the private phases or independently attest
 the gateway, credentials or isolation.** The operator must validate that
 provisioning; intentional tampering with executables or the test environment

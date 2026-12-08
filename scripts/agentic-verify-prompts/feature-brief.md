@@ -40,6 +40,15 @@ Patch:
 {{DIFF_PATCH}}
 ```
 
+Compose editor dependencies — resolved changes from the base and head lockfiles, supplementing (not replacing) the diff above:
+```text
+{{EDITOR_LOCK_CHANGES}}
+```
+
+When this list is nonempty, exercise Compose as one surface affected by these editor libraries; keep the other changes in scope. Open a new unsent draft and verify that the empty, visible editable body is distinct from To and Subject. Focus that body; identify its computed role and name in a verbose accessibility snapshot. Type an invented marker, observe it in the body, delete a character and verify the changed text. Do not send, relabel controls, or simulate editing by changing the DOM.
+
+Report editing failures or an exposed `textbox` without a computed accessible name (the existing `aria-input-field-name` criterion). Report a generic unnamed editable node as such: that rule does not require a generic node to have a textbox name. This does not establish full accessibility or a regression from base. If the body cannot be identified in the tree, name the missing evidence; do not infer a name from the placeholder or typed text. A Compose observation does not verify backend/provider, Gmail, or CI changes.
+
 ## Hard rules
 
 - Do not stop after describing what you plan to do. Execute the actions.

@@ -9,7 +9,7 @@
  * Exit code 1 if any regression detected vs baseline.
  */
 
-import { readFileSync, readdirSync, writeFileSync } from "fs";
+import { readFileSync, readdirSync, writeFileSync, writeSync } from "fs";
 import { join } from "path";
 import { EmailAnalyzer } from "../../src/main/services/email-analyzer";
 import type { Email, AnalysisResult } from "../../src/shared/types";
@@ -83,6 +83,7 @@ export async function runEval(
   analyzer: Pick<EmailAnalyzer, "analyze"> = new EmailAnalyzer(
     resolveModelId(DEFAULT_MODEL_CONFIG.analysis),
   ),
+  onScored?: (valid: boolean, correct: boolean) => void,
 ): Promise<EvalReport> {
   const results: EvalReport["results"] = [];
   const regressions: string[] = [];
@@ -92,6 +93,7 @@ export async function runEval(
     const actual = await analyzer.analyze(fixture.email);
 
     const scored = scoreDeterministic(fixture.id, actual, fixture.expected);
+    onScored?.(isValidPrediction(actual), scored.needs_reply_correct);
 
     // Check for regression against baseline
     if (baseline.generated_at !== null && fixture.id in baseline.scores) {
@@ -119,6 +121,10 @@ export async function runEval(
 }
 
 // --- Output ---
+
+function isValidPrediction(actual: AnalysisResult): boolean {
+  return actual.reason !== "Failed to parse analysis - skipping for safety";
+}
 
 function printReport(report: EvalReport): void {
   console.log("\n=== Email Analysis Eval Report ===\n");
@@ -155,7 +161,10 @@ async function main(): Promise<void> {
   }
   const syntheticDir = join(import.meta.dirname, "synthetic-smoke");
   const fixtures = loadFixtures(verifiedSynthetic ? join(syntheticDir, "fixtures") : FIXTURES_DIR);
-  if (verifiedSynthetic && (fixtures.length !== 8 || new Set(fixtures.map((f) => f.id)).size !== 8)) {
+  if (
+    verifiedSynthetic &&
+    (fixtures.length !== 8 || new Set(fixtures.map((f) => f.id)).size !== 8)
+  ) {
     throw new Error("Expected eight distinct verified synthetic cases");
   }
   if (fixtures.length === 0) {
@@ -170,12 +179,17 @@ async function main(): Promise<void> {
         readFileSync(join(syntheticDir, "teaching.txt"), "utf8"),
       )
     : undefined;
-  const report = await runEval(fixtures, analyzer);
+  const sendStatus = verifiedSynthetic && process.argv.includes("--case-status-fd=3");
+  const report = await runEval(
+    fixtures,
+    analyzer,
+    sendStatus
+      ? (valid, correct) => writeSync(3, Buffer.from([Number(valid) * 2 + Number(correct)]))
+      : undefined,
+  );
 
   if (verifiedSynthetic) {
-    const valid = report.results.filter(
-      ({ actual }) => actual.reason !== "Failed to parse analysis - skipping for safety",
-    ).length;
+    const valid = report.results.filter(({ actual }) => isValidPrediction(actual)).length;
     const correct = report.results.filter(({ needs_reply_correct }) => needs_reply_correct).length;
     console.log(`Verified synthetic analyzer: ${valid}/8 valid, ${correct}/8 correct`);
     if (valid !== 8 || correct !== 8 || report.regressions.length !== 0) process.exitCode = 1;

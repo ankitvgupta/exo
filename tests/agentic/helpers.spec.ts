@@ -18,9 +18,43 @@ import {
   isNoUiSurfaceDiff,
   // @ts-expect-error — .mjs without type declarations; helpers are pure JS.
 } from "../../scripts/lib/agentic-helpers.mjs";
-// @ts-expect-error — .mjs without type declarations.
-import { attachedVerification, readAttachedDiffScope } from "../../scripts/lib/agentic-scope.mjs";
+import {
+  attachedVerification,
+  editorLockChanges,
+  readAttachedDiffScope,
+  // @ts-expect-error — .mjs without type declarations.
+} from "../../scripts/lib/agentic-scope.mjs";
 import { Readable } from "node:stream";
+
+test("only a changed resolved Compose editor version adds bounded UI context", async () => {
+  const lock = (core: string, pm: string, unrelated: string) => ({
+    packages: {
+      "node_modules/@tiptap/core": { version: core, resolved: "not model input" },
+      "node_modules/@tiptap/pm": { version: pm },
+      "node_modules/other": { version: unrelated },
+    },
+  });
+  const old = lock("1.2.3", "1.2.3", "4.0.0");
+  expect(editorLockChanges(old, lock("1.2.3", "1.2.3", "5.0.0"))).toEqual([]);
+  const changes = editorLockChanges(old, lock("1.2.4", "1.2.3", "5.0.0"));
+  expect(changes).toEqual([{ name: "@tiptap/core", from: "1.2.3", to: "1.2.4" }]);
+  const scope = {
+    sha: "a".repeat(40),
+    base: "b".repeat(40),
+    files: "package-lock.json",
+    patch: "diff --git a/package-lock.json b/package-lock.json",
+    shortstat: "1 file changed",
+    editorChanges: changes,
+  };
+  const read = (data: unknown) => readAttachedDiffScope(Readable.from([JSON.stringify(data)]));
+  expect(await read(scope)).toEqual(scope);
+  await expect(
+    read({ ...scope, editorChanges: [{ ...changes[0], to: "untrusted text" }] }),
+  ).rejects.toThrow();
+  await expect(
+    read({ ...scope, editorChanges: [{ ...changes[0], name: "other" }] }),
+  ).rejects.toThrow();
+});
 
 test("a verification pass needs a complete terminal result and an actual UI observation", () => {
   const result = {

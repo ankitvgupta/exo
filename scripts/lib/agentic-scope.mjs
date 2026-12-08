@@ -4,6 +4,45 @@ const PATCH_LIMIT = 30_000;
 const TRUNCATED = `\n\n[diff truncated at ${PATCH_LIMIT} characters]`;
 const MAX_INPUT = 512 * 1024;
 const commit = /^[0-9a-f]{40}$/;
+const editorPackages = ["@tiptap/core", "@tiptap/pm"];
+const version =
+  /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const validVersion = (v) =>
+  v === null || (typeof v === "string" && v.length <= 64 && version.test(v));
+
+export function editorLockChanges(before, after) {
+  const locked = (lock, name) => {
+    if (!lock) return null;
+    const entry = lock.packages ? lock.packages[`node_modules/${name}`] : lock.dependencies?.[name];
+    if (!entry) return null;
+    if (typeof entry.version !== "string" || !validVersion(entry.version)) {
+      throw new Error("Invalid editor package version");
+    }
+    return entry.version;
+  };
+  return editorPackages.flatMap((name) => {
+    const from = locked(before, name),
+      to = locked(after, name);
+    return from === to ? [] : [{ name, from, to }];
+  });
+}
+
+function validEditorChanges(changes) {
+  return (
+    Array.isArray(changes) &&
+    changes.length <= editorPackages.length &&
+    changes.every(
+      (c) =>
+        c &&
+        Object.keys(c).sort().join(",") === "from,name,to" &&
+        editorPackages.includes(c.name) &&
+        validVersion(c.from) &&
+        validVersion(c.to) &&
+        c.from !== c.to,
+    ) &&
+    new Set(changes.map((c) => c.name)).size === changes.length
+  );
+}
 
 export function attachedVerification(args, mode, dataMode, port) {
   const attach = args.includes("--attach-cdp");
@@ -35,12 +74,19 @@ export function readAgenticDiffScope(repoRoot) {
     const files = diff("--name-only").trim() || "(none)";
     const shortstat = diff("--shortstat").trim() || "(no changes)";
     const patch = diff("--unified=40") || "(no patch)";
+    const readLock = (rev) =>
+      git("ls-tree", rev, "--", "package-lock.json").trim()
+        ? JSON.parse(git("show", `${rev}:package-lock.json`))
+        : null;
     return {
       sha,
       base,
       files,
       shortstat,
       patch: patch.length > PATCH_LIMIT ? patch.slice(0, PATCH_LIMIT) + TRUNCATED : patch,
+      editorChanges: files.split("\n").includes("package-lock.json")
+        ? editorLockChanges(readLock(base), readLock(sha))
+        : [],
     };
   } catch {
     throw new Error("Cannot derive agentic scope from the local Git checkout");
@@ -61,13 +107,15 @@ export async function readAttachedDiffScope(input) {
     if (
       !scope ||
       typeof scope !== "object" ||
-      Object.keys(scope).sort().join(",") !== "base,files,patch,sha,shortstat" ||
+      Object.keys(scope).sort().join(",") !== "base,editorChanges,files,patch,sha,shortstat" ||
+      !validEditorChanges(scope.editorChanges) ||
       typeof scope.sha !== "string" ||
       !commit.test(scope.sha) ||
       typeof scope.base !== "string" ||
       !commit.test(scope.base) ||
       typeof scope.files !== "string" ||
       !scope.files.trim() ||
+      (scope.editorChanges.length > 0 && !scope.files.split("\n").includes("package-lock.json")) ||
       scope.files.length > 32_768 ||
       scope.files === "(none)" ||
       scope.files === "(diff failed)" ||

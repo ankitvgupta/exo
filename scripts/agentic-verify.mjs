@@ -270,11 +270,9 @@ function loadPrompt(mode) {
 }
 
 function fillTemplate(template, vars) {
-  let out = template;
-  for (const [k, v] of Object.entries(vars)) {
-    out = out.split(`{{${k}}}`).join(String(v));
-  }
-  return out;
+  return template.replace(/\{\{([A-Z_]+)\}\}/g, (token, key) =>
+    Object.hasOwn(vars, key) ? String(vars[key]) : token,
+  );
 }
 
 // ============================================================
@@ -498,6 +496,10 @@ async function main() {
       DIFF_SUMMARY: diff.shortstat,
       DIFF_PATCH: diff.patch,
       CHANGED_FILES: diff.files,
+      EDITOR_LOCK_CHANGES:
+        diff.editorChanges
+          .map(({ name, from, to }) => `${name}: ${from ?? "(absent)"} -> ${to ?? "(absent)"}`)
+          .join("\n") || "(none)",
       DATA_MODE: dataMode,
       ACTION_BUDGET,
       BUDGET_USD,
