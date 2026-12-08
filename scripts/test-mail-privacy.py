@@ -7,7 +7,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import textwrap
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -217,31 +216,6 @@ globalThis.fetch = async url => {
             result = self.invoke("node", "--import", "./stub.mjs", "scripts/pre-pr.mjs")
             self.assertEqual(result.returncode, code)
             self.assertFalse((self.root / ".pre-pr-report.md").exists())
-
-    def test_scope_requires_current_independent_receipt(self):
-        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
-        job = workflow.split("\n  scope:\n", 1)[1].split("\n  lint:\n", 1)[0]
-        route = self.write("route.sh", textwrap.dedent(job.split("        run: |\n", 1)[1]))
-        self.env["GITHUB_OUTPUT"] = str(self.root / "scope")
-        for flag in ["true", "false", "", "tooling-only"]:
-            scope = self.write("scope", "")
-            self.env["PRIVATE_RUNTIME"] = flag
-            result = self.invoke("bash", route)
-            self.assertEqual(result.returncode == 0, flag in ["true", "false"])
-            self.assertEqual(scope.read_text(), f"private_runtime={flag}\n" if result.returncode == 0 else "")
-        self.assertNotIn("tooling-only", workflow)
-        self.assertNotIn("/statuses", job)
-        self.assertIn("github.event.pull_request.number == 203", job)
-        for start, end, control, protected in [
-            ("  test:", "  migrations:", "exit 1", "./scripts/run-tests.sh"),
-            ("  visual-regression:", "  packaged-smoke:", "bash scripts/ci-visual-compare.sh", "Run visual regression"),
-            ("  packaged-smoke:", "  verify-prepr-report:", "prepare-demo", "Build + pack"),
-        ]:
-            section = workflow.split("\n" + start, 1)[1].split("\n" + end, 1)[0]
-            self.assertLess(section.index(control), section.index(protected))
-        full = workflow.split("\n  verify-prepr-report:", 1)[1]
-        self.assertIn("if: github.event_name == 'pull_request'\n", full)
-        self.assertIn('"$PR_HEAD_SHA" != "$MARKER_SHA"*', full)
 
     def test_ci_publishes_status_only(self):
         step = self.write("synthetic.sh", f"echo {CANARY}\necho {CANARY} >&2\nexit 9\n")

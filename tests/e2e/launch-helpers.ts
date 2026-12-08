@@ -9,7 +9,6 @@ const SCREENSHOT_DIR = path.join(__dirname, "../../tests/screenshots");
 export type LaunchOptions = {
   extraArgs?: string[];
   workerIndex?: number;
-  profileDir?: string;
   extraEnv?: Record<string, string>;
   waitAfterLoad?: number;
 };
@@ -34,12 +33,9 @@ export async function launchElectronApp(
   };
   // A leftover `export EXO_USER_DATA_DIR` (e.g. from a manual packaged run)
   // would make every parallel e2e worker share one data dir — concurrent
-  // electron-store writes and a shared Chromium profile. Only a directory
-  // explicitly owned by the test may override the default per-worker DB.
+  // electron-store writes and a shared Chromium profile. E2E isolation comes
+  // from .dev-data + per-worker DBs, never from the override.
   delete env.EXO_USER_DATA_DIR;
-  if (options.profileDir) {
-    env.EXO_USER_DATA_DIR = options.profileDir;
-  }
 
   const app = await electron.launch({
     args: [path.join(__dirname, "../../out/main/index.js"), ...extraArgs],

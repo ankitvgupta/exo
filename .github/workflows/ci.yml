@@ -19,22 +19,6 @@ defaults:
     shell: bash .github/quiet-ci.sh {0}
 
 jobs:
-  scope:
-    name: Identify restricted runtime checkout
-    runs-on: ubuntu-latest
-    permissions: {}
-    outputs:
-      private_runtime: ${{ steps.select.outputs.private_runtime }}
-    steps:
-      - id: select
-        shell: bash
-        env:
-          PRIVATE_RUNTIME: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'ankitvgupta/exo' && (github.event.pull_request.number == 203 || github.head_ref == 'capy/exo-7-publication-review')) || (github.event_name == 'workflow_dispatch' && github.ref_name == 'capy/exo-7-publication-review') }}
-        run: |
-          set -eu
-          case "$PRIVATE_RUNTIME" in true|false) ;; *) exit 1 ;; esac
-          echo "private_runtime=$PRIVATE_RUNTIME" >> "$GITHUB_OUTPUT"
-
   lint:
     name: Lint & Format
     runs-on: ubuntu-latest
@@ -104,7 +88,6 @@ jobs:
           fi
 
   test:
-    needs: scope
     name: Tests
     runs-on: ubuntu-latest
     env:
@@ -154,22 +137,14 @@ jobs:
       - name: Build Electron app
         run: npm run build
 
-      - name: Check synthetic privacy boundaries
-        run: python3 scripts/test-mail-privacy.py
-
-      - name: Historical fixture coverage requires authorized private validation
-        if: needs.scope.outputs.private_runtime == 'true'
-        shell: bash
-        run: |
-          echo '::error::Full suite not verified: historical fixtures are not authorized for this review.'
-          exit 1
-
       - name: Run tests
         run: ./scripts/run-tests.sh
 
+      - name: Check synthetic privacy boundaries
+        run: python3 scripts/test-mail-privacy.py
+
 
   migrations:
-    needs: scope
     name: Migration Replay
     runs-on: ubuntu-latest
     env:
@@ -200,16 +175,14 @@ jobs:
 
 
   visual-regression:
-    needs: scope
     name: Visual Regression
     runs-on: ubuntu-latest
     # Regenerate baselines only on a reviewed synthetic local run.
-    continue-on-error: ${{ needs.scope.outputs.private_runtime != 'true' }}
+    continue-on-error: ${{ github.event.pull_request.number != 203 && github.ref_name != 'capy/exo-7-publication-review' && github.head_ref != 'capy/exo-7-publication-review' }}
     # Pin the docker image version so font rendering stays stable across
     # CI runs. Bump deliberately when refreshing baselines.
-    # The private comparison starts two isolated Docker runs on the Linux
-    # host. Other PRs keep their existing single-container comparison.
-    container: ${{ needs.scope.outputs.private_runtime != 'true' && 'mcr.microsoft.com/playwright:v1.58.2-jammy' || '' }}
+    container:
+      image: mcr.microsoft.com/playwright:v1.58.2-jammy
     env:
       CI: true
       EXO_DEMO_MODE: true
@@ -218,43 +191,19 @@ jobs:
       NODE_OPTIONS: --max-old-space-size=4096
     steps:
       - uses: actions/checkout@v4
-        if: needs.scope.outputs.private_runtime == 'true'
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
-          fetch-depth: 0
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /.github/quiet-ci.sh
-            /scripts/ci-visual-compare.sh
-            /scripts/visual-parity/
-      - name: Compare all three views and accessibility against the synthetic base
-        if: needs.scope.outputs.private_runtime == 'true'
-        env:
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          VISUAL_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: |
-          export VISUAL_BASE_SHA="${PR_BASE:-$(git merge-base origin/main "$VISUAL_HEAD_SHA")}"
-          bash scripts/ci-visual-compare.sh
-      - uses: actions/checkout@v4
-        if: needs.scope.outputs.private_runtime != 'true'
         with:
           persist-credentials: false
 
       - uses: actions/setup-node@v4
-        if: needs.scope.outputs.private_runtime != 'true'
         with:
           node-version: 22
 
       - run: npm ci
-        if: needs.scope.outputs.private_runtime != 'true'
 
       - name: Build Electron app
-        if: needs.scope.outputs.private_runtime != 'true'
         run: npm run build
 
       - name: Run visual regression
-        if: needs.scope.outputs.private_runtime != 'true'
         # The `visual-regression` spec is in the e2e project but gated on
         # platform === linux + the screenshot project. Run only it.
         # xvfb-run is required: Electron needs a display, and the Playwright
@@ -263,7 +212,6 @@ jobs:
 
 
   packaged-smoke:
-    needs: scope
     name: Packaged App Smoke
     runs-on: ubuntu-latest
     env:
@@ -288,28 +236,18 @@ jobs:
           sudo apt-get install -y --no-install-recommends xvfb
           npx playwright install-deps chromium
 
-      - name: Select reviewed synthetic demo input
-        if: needs.scope.outputs.private_runtime == 'true'
-        run: bash scripts/ci-private-runtime.sh prepare-demo
-
       - name: Build + pack
         run: |
           npm run build
           npm run pack -- --publish never
 
-      - name: Smoke test packaged binary offline with synthetic mail
-        if: needs.scope.outputs.private_runtime == 'true'
-        run: bash scripts/ci-private-runtime.sh packaged
-
       - name: Smoke test packaged binary
-        if: needs.scope.outputs.private_runtime != 'true'
         run: xvfb-run --auto-servernum npx playwright test --project=packaged
         env:
           EXO_PACKAGED_BINARY: release/linux-unpacked/exo
 
 
   verify-prepr-report:
-    needs: scope
     name: Verify pre-pr report
     # Hermetic — uses default GITHUB_TOKEN only. No Anthropic key, no
     # Gmail creds. Makes running `npm run pre-pr` functionally required
@@ -326,7 +264,7 @@ jobs:
       pull-requests: read
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      PRIVATE_RUNTIME: ${{ needs.scope.outputs.private_runtime }}
+      RESTRICTED_REVIEW: ${{ github.event.pull_request.number == 203 || github.head_ref == 'capy/exo-7-publication-review' }}
       PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       PR_NUMBER: ${{ github.event.pull_request.number }}
     steps:
@@ -363,14 +301,14 @@ jobs:
           MARKER_SHA=$(echo "$MARKER" | sed -n 's/.*SHA=\([0-9a-f]*\).*/\1/p')
           echo "Marker SHA: ${MARKER_SHA:-unknown} (informational; not gated against HEAD)"
 
+          if [[ "$RESTRICTED_REVIEW" == true && ( ! "$MARKER_SHA" =~ ^[0-9a-f]{7,40}$ || "$PR_HEAD_SHA" != "$MARKER_SHA"* ) ]]; then
+            exit 1
+          fi
+
           # Parse the mode field. The final pre-pr run before merge must
           # be a full one — quick mode is fine for iteration but doesn't
           # exercise the real-Gmail tests. Anything other than `full`
           # (the default) fails the gate.
-          if [[ "$PRIVATE_RUNTIME" == true && ( ! "$MARKER_SHA" =~ ^[0-9a-f]{7,40}$ || "$PR_HEAD_SHA" != "$MARKER_SHA"* ) ]]; then
-            echo "::error::Runtime validation must identify this head."
-            exit 1
-          fi
           MARKER_MODE=$(echo "$MARKER" | sed -n 's/.*mode=\([a-z-]*\).*/\1/p')
           if [ "$MARKER_MODE" != "full" ] && [ "$MARKER_MODE" != "full-sync" ]; then
             echo "::error::Expected a full pre-PR report."

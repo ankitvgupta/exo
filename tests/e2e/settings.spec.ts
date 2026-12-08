@@ -1,6 +1,4 @@
 import { test, expect, Page, ElectronApplication } from "@playwright/test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { join } from "node:path";
 import { launchElectronApp, closeApp } from "./launch-helpers";
 
 /**
@@ -189,9 +187,7 @@ test.describe("Settings Panel - Tab Navigation", () => {
   });
 
   test("can navigate to Queue tab", async () => {
-    const queueTab = page
-      .getByTestId("settings-panel")
-      .getByRole("button", { name: "Queue", exact: true });
+    const queueTab = page.locator("button:has-text('Queue')");
     await queueTab.click();
     await page.waitForTimeout(300);
 
@@ -433,18 +429,17 @@ test.describe("Settings Panel - Persistence", () => {
   });
 });
 
-// Separate profiles matter even for disjoint keys: another worker saving its
-// theme can write a stale copy of the whole config over the runtime gate.
+// These tests use ONLY the opencode + backgroundAgentProvider config keys.
+// The electron-store config is shared across parallel e2e workers (only the
+// DB is per-worker), and tests/e2e/hostler-settings.spec.ts owns the hostler
+// key — touching it here would let fullyParallel workers race on it.
 test.describe("Settings Panel - Agent Drafter runtime picker", () => {
   test.describe.configure({ mode: "serial" });
   let electronApp: ElectronApplication;
   let page: Page;
-  let profileDir: string;
 
   test.beforeAll(async ({}, testInfo) => {
-    mkdirSync(testInfo.project.outputDir, { recursive: true });
-    profileDir = mkdtempSync(join(testInfo.project.outputDir, "runtime-picker-"));
-    const result = await launchElectronApp({ workerIndex: testInfo.workerIndex, profileDir });
+    const result = await launchElectronApp({ workerIndex: testInfo.workerIndex });
     electronApp = result.app;
     page = result.page;
     // Gate state must exist before Settings first mounts — the General tab
@@ -458,10 +453,16 @@ test.describe("Settings Panel - Agent Drafter runtime picker", () => {
   });
 
   test.afterAll(async () => {
-    try {
-      if (electronApp) await closeApp(electronApp);
-    } finally {
-      if (profileDir) rmSync(profileDir, { recursive: true, force: true });
+    if (page) {
+      await page.evaluate(() =>
+        window.api.settings.set({
+          backgroundAgentProvider: "claude",
+          opencode: { enabled: false },
+        }),
+      );
+    }
+    if (electronApp) {
+      await closeApp(electronApp);
     }
   });
 
@@ -529,7 +530,7 @@ test.describe("Settings Panel - Agent Drafter runtime picker", () => {
       }),
     );
     await closeApp(electronApp);
-    const result = await launchElectronApp({ workerIndex: testInfo.workerIndex, profileDir });
+    const result = await launchElectronApp({ workerIndex: testInfo.workerIndex });
     electronApp = result.app;
     page = result.page;
 
