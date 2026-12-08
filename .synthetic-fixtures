@@ -1,0 +1,10 @@
+223d409096c078cb2aa5fcf75f2e4651ec101938 tests/evals/synthetic-smoke/fixtures/draft-casual.json
+33c1f06384abc2bf1e3dc4ff72eb61a2fef23fe6 tests/evals/synthetic-smoke/fixtures/draft-formal.json
+42a1736f900e044353ef4026caec0941ab6616db tests/evals/synthetic-smoke/fixtures/needs-reply-high.json
+7bfd32a1c9db18bc6919ce741812dbf9ac688ffb tests/evals/synthetic-smoke/fixtures/needs-reply-low.json
+2123f8459ca4583f40a86d7b7c80e7c27bac7507 tests/evals/synthetic-smoke/fixtures/no-reply-newsletter.json
+50742ed894431c3d46a88e79206a290994aae3ca tests/evals/synthetic-smoke/fixtures/no-reply-notification.json
+866f388c23a574e2c177b6a6e59c59ea38903efe tests/evals/synthetic-smoke/fixtures/reminder-service.json
+90655820445681e5fd536fc3c6f5b3a08c6d418a tests/evals/synthetic-smoke/fixtures/scheduling-email.json
+96cd2efe7664062b922c90de6e51889b5c4a4b9d tests/evals/synthetic-smoke/teaching.txt
+e5339b177184647e9bf6df5425fd673fb69fc4c6 tests/fixtures/agentic-demo-inbox.ts.in

@@ -1,0 +1,17 @@
+import type { Email, SentEmail } from "../../shared/types";
+export const DEMO_INBOX_EMAILS: Email[] = [
+  {
+    id: "synthetic-runtime-message",
+    threadId: "synthetic-runtime-thread",
+    subject: "Indigo Paper Lab receipt",
+    from: "studio@example.invalid",
+    to: "recipient@example.invalid",
+    date: "2025-01-01T12:00:00Z",
+    body: "Synthetic runtime receipt for Indigo Paper Lab.",
+    labelIds: ["INBOX"],
+  },
+];
+export const DEMO_STYLE_SEED_EMAILS: Email[] = [];
+export const DEMO_EXPECTED_ANALYSIS: Record<string, { needsReply: boolean; reason: string }> = {};
+export const DEMO_DRAFT_RESPONSES: Record<string, string> = {};
+export const DEMO_SENT_EMAILS: SentEmail[] = [];

@@ -31,6 +31,7 @@
  */
 
 import { execSync, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -42,6 +43,18 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "..");
 const REPORT_PATH = join(REPO_ROOT, ".pre-pr-report.md");
 const RUNS_DIR = join(__dirname, ".agentic-runs");
+const isolatedMode = process.argv.includes("--isolated-full");
+let isolated;
+if (isolatedMode) {
+  try {
+    if (process.argv.slice(2).join(" ") !== "--isolated-full") throw new Error();
+    const { isolatedPrePr } = await import("./lib/isolated-pre-pr.mjs");
+    isolated = isolatedPrePr(REPO_ROOT);
+  } catch {
+    console.error("Isolated full preflight failed; no application phases or publisher ran.");
+    process.exit(1);
+  }
+}
 
 function confirmedForkApplicationRun(head) {
   if (!process.argv.includes("--application-fork")) return false;
@@ -65,8 +78,9 @@ function confirmedForkApplicationRun(head) {
 }
 
 if (
+  !isolated &&
   execSync("git rev-parse --abbrev-ref HEAD", { cwd: REPO_ROOT }).toString().trim() ===
-  "capy/exo-7-publication-review"
+    "capy/exo-7-publication-review"
 ) {
   try {
     const head = execSync("git rev-parse HEAD", { cwd: REPO_ROOT }).toString().trim();
@@ -105,8 +119,10 @@ function loadEnvFile(path) {
   }
 }
 
-loadEnvFile(join(REPO_ROOT, ".env.local"));
-loadEnvFile(join(REPO_ROOT, ".env"));
+if (!isolated) {
+  loadEnvFile(join(REPO_ROOT, ".env.local"));
+  loadEnvFile(join(REPO_ROOT, ".env"));
+}
 
 // ============================================================
 // CLI
@@ -116,7 +132,7 @@ const args = new Set(process.argv.slice(2));
 const QUICK = args.has("--quick");
 const FULL_SYNC = args.has("--full-sync");
 const NO_INJECT = args.has("--no-inject");
-const NO_COMMENT = args.has("--no-comment");
+const NO_COMMENT = Boolean(isolated) || args.has("--no-comment");
 
 const MODE = QUICK ? "quick" : FULL_SYNC ? "full-sync" : "full";
 
@@ -224,12 +240,14 @@ function runPhase(name, cmd, argv, opts = {}) {
   const start = Date.now();
   console.log(`\n──── ${name} ────`);
   console.log(`  $ ${cmd} ${argv.join(" ")}`);
-  const res = spawnSync(cmd, argv, {
-    cwd: opts.cwd ?? REPO_ROOT,
-    stdio: "ignore",
-    env: { ...process.env, ...(opts.env ?? {}) },
-    encoding: "utf8",
-  });
+  const res = isolated
+    ? isolated.run(name, cmd, argv, opts.input)
+    : spawnSync(cmd, argv, {
+        cwd: opts.cwd ?? REPO_ROOT,
+        stdio: "ignore",
+        env: { ...process.env, ...(opts.env ?? {}) },
+        encoding: "utf8",
+      });
   const ms = Date.now() - start;
   const status = res.status ?? -1;
   console.log(`  → exit=${status} (${(ms / 1000).toFixed(1)}s)`);
@@ -248,13 +266,20 @@ function runPhase(name, cmd, argv, opts = {}) {
 // Main
 // ============================================================
 
+async function agenticScope(head) {
+  const { readAgenticDiffScope } = await import("./lib/agentic-scope.mjs");
+  const scope = readAgenticDiffScope(REPO_ROOT);
+  if (scope.sha !== head) throw new Error("Agentic diff subject changed");
+  return JSON.stringify(scope);
+}
+
 async function main() {
-  if (!process.env.ANTHROPIC_API_KEY) {
+  if (!isolated && !process.env.ANTHROPIC_API_KEY) {
     console.error("ANTHROPIC_API_KEY is required. Put it in .env.local (see .env.local.example).");
     process.exit(1);
   }
 
-  const sha = gitShortSha();
+  const sha = isolated?.head ?? gitShortSha();
   const changed = gitChangedFiles();
   console.log(`pre-pr mode=${MODE} sha=${sha}`);
   console.log(`changed files: ${changed.length}`);
@@ -284,8 +309,16 @@ async function main() {
     }
   } else {
     // Full / full-sync: run analyzer eval (existing) + every feature suite
-    phases.push(runPhase("eval:analyzer", "npx", ["tsx", "tests/evals/runner.ts"]));
-    phases.push(runPhase("eval:features", "npx", ["tsx", "tests/evals/feature-evals.ts", "--all"]));
+    const cmd = isolated ? "node" : "npx";
+    const tsx = isolated ? ["--import", "tsx"] : ["tsx"];
+    phases.push(
+      runPhase("eval:analyzer", cmd, [
+        ...tsx,
+        "tests/evals/runner.ts",
+        ...(isolated ? ["--verified-synthetic"] : []),
+      ]),
+    );
+    phases.push(runPhase("eval:features", cmd, [...tsx, "tests/evals/feature-evals.ts", "--all"]));
   }
 
   // ============================================================
@@ -300,7 +333,7 @@ async function main() {
   //
   // Only this run’s local JSON can inform the existing inconclusive-exit check.
   const verifyStartMs = Date.now();
-  const noUiSurface = isNoUiSurfaceDiff(changed);
+  const noUiSurface = !isolated && isNoUiSurfaceDiff(changed);
   if (noUiSurface) {
     console.log(
       `\n[agentic-verify] diff has no UI surface (tests/scripts/docs/lockfile); will accept "inconclusive" verdict.`,
@@ -333,8 +366,9 @@ async function main() {
       "--budget-usd=1.5",
       "--timeout-ms=1200000",
       "--action-budget=70",
+      ...(isolated ? ["--data=demo", "--cdp-port=9223", "--attach-cdp", "--diff-stdin"] : []),
     ],
-    noUiSurface ? { softExits: [3] } : {},
+    isolated ? { input: await agenticScope(isolated.head) } : noUiSurface ? { softExits: [3] } : {},
   );
 
   // Promote "inconclusive + zero anomalies + non-trivial exploration" to a
@@ -344,7 +378,7 @@ async function main() {
   // verifying the surrounding flows are healthy. Treating that as a hard
   // failure blocked legitimate Ollama-only fixes (PR #160). The action
   // floor (≥10) ensures the agent actually explored before bailing.
-  if (verifyResult.status === 3 && !verifyResult.ok && !noUiSurface) {
+  if (!isolated && verifyResult.status === 3 && !verifyResult.ok && !noUiSurface) {
     const report = findLatestVerifyReport(verifyStartMs);
     if (report?.json) {
       try {
@@ -381,6 +415,34 @@ async function main() {
           },
         ),
       );
+    } else if (isolated) {
+      const phase = "real-gmail:cached";
+      const reportFile = `/run/private/gmail-${randomUUID()}.json`;
+      const result = runPhase(phase, "env", [
+        "EXO_REAL_GMAIL_TEST=true",
+        `PLAYWRIGHT_JSON_OUTPUT_FILE=${reportFile}`,
+        "npx",
+        "--no-install",
+        "playwright",
+        "test",
+        "--project=real-gmail",
+        "--reporter=json",
+        "--workers=1",
+        "--retries=0",
+        "--trace=off",
+        "--output=/run/private/test-results",
+      ]);
+      if (result.ok) {
+        const validation = isolated.run(
+          phase,
+          "node",
+          ["--input-type=module", "-", reportFile],
+          readFileSync(join(__dirname, "lib/pre-pr-gmail-result.mjs")),
+        );
+        result.status = validation.status ?? -1;
+        result.ok = result.status === 0;
+      }
+      phases.push(result);
     } else {
       phases.push(
         runPhase("real-gmail:cached", "npx", ["playwright", "test", "--project=real-gmail"], {
@@ -401,6 +463,14 @@ async function main() {
   reportLines.push("");
   reportLines.push(`- mode: \`${MODE}\``);
   reportLines.push(`- sha: \`${sha}\``);
+  if (isolated) {
+    reportLines.push(
+      "- Analyzer: verified fictional cases and teaching examples, not the historical corpus. Features: original fixtures, rubrics and grader.",
+    );
+    reportLines.push(
+      "- Agentic: isolated demo app. Cached Gmail: live dedicated account, six required assertions.",
+    );
+  }
   reportLines.push(`- generated: ${new Date().toISOString()}`);
   reportLines.push("");
   reportLines.push("| Phase | Status | Duration |");
@@ -419,10 +489,20 @@ async function main() {
   let published = true;
   if (!NO_INJECT) {
     try {
+      if (isolated) {
+        isolated.assertSubject();
+        process.env.GH_REPO = "ankitvgupta/exo";
+        process.env.GH_HOST = "github.com";
+      }
       const status = injectIntoPrBody({
+        ...(isolated ? { prNumber: isolated.number } : {}),
         content: report,
         meta: { SHA: sha, mode: MODE },
       });
+      if (isolated) {
+        if (status === "no-pr") throw new Error();
+        isolated.assertSubject();
+      }
       if (status === "no-pr") {
         console.log(
           "No PR open for the current branch — local report only. Open the PR and re-run.",

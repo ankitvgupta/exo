@@ -4,7 +4,7 @@
  * Loads fixtures, runs each through EmailAnalyzer, scores deterministically,
  * compares against baseline, and outputs a report.
  *
- * Usage: npx tsx tests/evals/runner.ts [--update-baseline]
+ * Usage: npx tsx tests/evals/runner.ts [--update-baseline | --verified-synthetic]
  *
  * Exit code 1 if any regression detected vs baseline.
  */
@@ -50,10 +50,12 @@ interface Baseline {
 const FIXTURES_DIR = join(import.meta.dirname, "fixtures");
 const BASELINE_PATH = join(import.meta.dirname, "baseline.json");
 
-export function loadFixtures(): EvalFixture[] {
-  const files = readdirSync(FIXTURES_DIR).filter((f) => f.endsWith(".json"));
+export function loadFixtures(directory = FIXTURES_DIR): EvalFixture[] {
+  const files = readdirSync(directory)
+    .filter((f) => f.endsWith(".json"))
+    .sort();
   return files.map((f) => {
-    const raw = readFileSync(join(FIXTURES_DIR, f), "utf-8");
+    const raw = readFileSync(join(directory, f), "utf-8");
     return JSON.parse(raw) as EvalFixture;
   });
 }
@@ -147,15 +149,38 @@ function printReport(report: EvalReport): void {
 
 async function main(): Promise<void> {
   const updateBaseline = process.argv.includes("--update-baseline");
-
-  const fixtures = loadFixtures();
+  const verifiedSynthetic = process.argv.includes("--verified-synthetic");
+  if (verifiedSynthetic && updateBaseline) {
+    throw new Error("Cannot update the historical baseline using synthetic inputs");
+  }
+  const syntheticDir = join(import.meta.dirname, "synthetic-smoke");
+  const fixtures = loadFixtures(verifiedSynthetic ? join(syntheticDir, "fixtures") : FIXTURES_DIR);
+  if (verifiedSynthetic && (fixtures.length !== 8 || new Set(fixtures.map((f) => f.id)).size !== 8)) {
+    throw new Error("Expected eight distinct verified synthetic cases");
+  }
   if (fixtures.length === 0) {
     console.error("No fixtures found in", FIXTURES_DIR);
     process.exit(1);
   }
 
   console.log(`Running ${fixtures.length} eval fixtures...`);
-  const report = await runEval(fixtures);
+  const analyzer = verifiedSynthetic
+    ? new EmailAnalyzer(
+        resolveModelId(DEFAULT_MODEL_CONFIG.analysis),
+        readFileSync(join(syntheticDir, "teaching.txt"), "utf8"),
+      )
+    : undefined;
+  const report = await runEval(fixtures, analyzer);
+
+  if (verifiedSynthetic) {
+    const valid = report.results.filter(
+      ({ actual }) => actual.reason !== "Failed to parse analysis - skipping for safety",
+    ).length;
+    const correct = report.results.filter(({ needs_reply_correct }) => needs_reply_correct).length;
+    console.log(`Verified synthetic analyzer: ${valid}/8 valid, ${correct}/8 correct`);
+    if (valid !== 8 || correct !== 8 || report.regressions.length !== 0) process.exitCode = 1;
+    return;
+  }
 
   printReport(report);
 

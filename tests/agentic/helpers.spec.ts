@@ -12,11 +12,64 @@
 import { test, expect } from "@playwright/test";
 import {
   extractFinalJson,
+  terminalVerification,
   summarizeToolCalls,
   renderReportMd,
   isNoUiSurfaceDiff,
   // @ts-expect-error — .mjs without type declarations; helpers are pure JS.
 } from "../../scripts/lib/agentic-helpers.mjs";
+// @ts-expect-error — .mjs without type declarations.
+import { attachedVerification, readAttachedDiffScope } from "../../scripts/lib/agentic-scope.mjs";
+import { Readable } from "node:stream";
+
+test("a verification pass needs a complete terminal result and an actual UI observation", () => {
+  const result = {
+    subtype: "success",
+    is_error: false,
+    stop_reason: "end_turn",
+    num_turns: 2,
+    total_cost_usd: 0.01,
+    result: JSON.stringify({
+      verdict: "pass",
+      summary: "category=B. Observed the invented row.",
+      anomalies: [],
+    }),
+  };
+  expect(terminalVerification(result, true, 1.5).verdict).toBe("pass");
+  expect(() => terminalVerification(result, false, 1.5)).toThrow();
+  expect(() => terminalVerification(null, true, 1.5)).toThrow();
+  for (const change of [
+    { subtype: "error_max_turns" },
+    { subtype: "error_max_budget_usd" },
+    { is_error: true },
+    { stop_reason: "max_tokens" },
+    { result: "" },
+    { result: '{"verdict":"pass"}' },
+    { result: `${result.result}\nunfinished {"verdict":` },
+    { total_cost_usd: 0 },
+  ]) {
+    expect(() => terminalVerification({ ...result, ...change }, true, 1.5)).toThrow();
+  }
+});
+
+test("a supplied Git scope can only drive a demo attachment, and invalid input stays private", async () => {
+  const flags = ["--attach-cdp", "--diff-stdin"];
+  expect(attachedVerification(flags, "verify-diff", "demo", "9223")).toBe(true);
+  for (const data of ["real", "auto"]) {
+    expect(() => attachedVerification(flags, "verify-diff", data, "9223")).toThrow();
+  }
+  expect(() => attachedVerification(flags, "explore", "demo", "9223")).toThrow();
+  expect(() => attachedVerification(flags, "verify-diff", "demo", "auto")).toThrow();
+  for (const flag of flags) {
+    expect(() => attachedVerification([flag], "verify-diff", "demo", "9223")).toThrow();
+  }
+  await expect(readAttachedDiffScope(Readable.from(["invented-invalid-input"]))).rejects.toThrow(
+    /^Invalid attached Git scope$/,
+  );
+  await expect(readAttachedDiffScope(Readable.from([Buffer.alloc(600_000)]))).rejects.toThrow(
+    /^Attached Git scope is too large$/,
+  );
+});
 
 test.describe("extractFinalJson", () => {
   test("finds a clean trailing JSON object", () => {

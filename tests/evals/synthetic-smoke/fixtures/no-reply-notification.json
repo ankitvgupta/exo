@@ -1,0 +1,17 @@
+{
+  "id": "no-reply-notification-001",
+  "description": "Invented analyzer case 6",
+  "email": {
+    "id": "synth-6",
+    "threadId": "synth-thread-6",
+    "from": "notice6@fixture.invalid",
+    "to": "recipient@fixture.invalid",
+    "subject": "Change 47 merged",
+    "body": "Automated project notice: change 47 was merged into the sample repository. No action is required.",
+    "date": "2030-01-06T10:00:00Z",
+    "snippet": "Automated project notice: change 47 was merge"
+  },
+  "expected": {
+    "needs_reply": false
+  }
+}

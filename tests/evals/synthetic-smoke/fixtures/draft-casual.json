@@ -1,0 +1,17 @@
+{
+  "id": "draft-casual-001",
+  "description": "Invented analyzer case 1",
+  "email": {
+    "id": "synth-1",
+    "threadId": "synth-thread-1",
+    "from": "writer1@fixture.invalid",
+    "to": "recipient@fixture.invalid",
+    "subject": "Board game?",
+    "body": "Want to play that new puzzle game after work?",
+    "date": "2030-01-01T10:00:00Z",
+    "snippet": "Want to play that new puzzle game after work?"
+  },
+  "expected": {
+    "needs_reply": true
+  }
+}

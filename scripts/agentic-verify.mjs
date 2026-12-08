@@ -32,7 +32,17 @@ import { fileURLToPath } from "node:url";
 import { execSync } from "node:child_process";
 import { createServer } from "node:net";
 import { query } from "@anthropic-ai/claude-agent-sdk";
-import { extractFinalJson, summarizeToolCalls, renderReportMd } from "./lib/agentic-helpers.mjs";
+import {
+  extractFinalJson,
+  summarizeToolCalls,
+  renderReportMd,
+  terminalVerification,
+} from "./lib/agentic-helpers.mjs";
+import {
+  attachedVerification,
+  readAgenticDiffScope,
+  readAttachedDiffScope,
+} from "./lib/agentic-scope.mjs";
 
 /**
  * Find an available TCP port in [9223, 9999]. Skips 9222 by default
@@ -124,6 +134,7 @@ const TIMEOUT_MS = Number(flag("timeout-ms", 10 * 60 * 1000));
 const CDP_PORT_RAW = flag("cdp-port", "auto");
 let CDP_PORT = CDP_PORT_RAW === "auto" ? 0 : Number(CDP_PORT_RAW);
 let CDP_URL = CDP_PORT ? `http://127.0.0.1:${CDP_PORT}` : "";
+const ATTACH = attachedVerification(args, MODE, DATA_MODE_RAW, CDP_PORT_RAW);
 
 if (!["verify-diff", "explore"].includes(MODE)) {
   console.error(`Unknown mode: ${MODE}. Use --mode=verify-diff or --mode=explore.`);
@@ -151,7 +162,7 @@ const logLines = [];
 function log(line) {
   const ts = new Date().toISOString();
   const entry = `[${ts}] ${line}`;
-  console.log(entry);
+  if (!ATTACH) console.log(entry);
   logLines.push(entry);
 }
 function flushLog() {
@@ -161,40 +172,6 @@ function flushLog() {
 // ============================================================
 // Diff (verify-diff mode only)
 // ============================================================
-
-function gitDiffSummary() {
-  try {
-    const base = execSync("git merge-base origin/main HEAD", { cwd: REPO_ROOT }).toString().trim();
-    const files = execSync(`git diff --name-only ${base}..HEAD`, { cwd: REPO_ROOT })
-      .toString()
-      .trim();
-    const stat = execSync(`git diff --shortstat ${base}..HEAD`, { cwd: REPO_ROOT })
-      .toString()
-      .trim();
-    const patch = execSync(`git diff --no-ext-diff --unified=40 ${base}..HEAD`, {
-      cwd: REPO_ROOT,
-      maxBuffer: 1024 * 1024 * 8,
-    }).toString();
-    return {
-      base,
-      files: files || "(none)",
-      shortstat: stat || "(no changes)",
-      patch: truncateForPrompt(patch || "(no patch)", 30_000),
-    };
-  } catch (err) {
-    return {
-      base: "(unknown)",
-      files: "(diff failed)",
-      shortstat: `diff failed: ${err instanceof Error ? err.message : String(err)}`,
-      patch: "(diff failed)",
-    };
-  }
-}
-
-function truncateForPrompt(text, maxChars) {
-  if (text.length <= maxChars) return text;
-  return `${text.slice(0, maxChars)}\n\n[diff truncated at ${maxChars} characters]`;
-}
 
 /**
  * Files whose changes are unambiguously non-behavioral — docs, tests,
@@ -383,7 +360,7 @@ function launchElectron(dataMode) {
  */
 function killElectron(electron) {
   return new Promise((resolve) => {
-    const pid = electron.pid;
+    const pid = electron?.pid;
     if (!pid || electron.exitCode !== null || electron.signalCode !== null) {
       resolve();
       return;
@@ -459,7 +436,13 @@ function killElectronSync(electron) {
 // ============================================================
 
 async function main() {
-  const sha = headSha();
+  const diffForMode =
+    MODE !== "verify-diff"
+      ? null
+      : ATTACH
+        ? await readAttachedDiffScope(process.stdin)
+        : readAgenticDiffScope(REPO_ROOT);
+  const sha = diffForMode?.sha.slice(0, 7) ?? headSha();
 
   // Resolve CDP port lazily so we can pick a free one if the user didn't pin.
   if (CDP_PORT === 0) {
@@ -474,9 +457,8 @@ async function main() {
 
   // Resolve data mode (real vs demo) from the diff + the user's flag.
   // In explore mode, default to demo since there's no diff to consult.
-  const diffForMode = MODE === "verify-diff" ? gitDiffSummary() : { files: "" };
   const changedList =
-    diffForMode.files && diffForMode.files !== "(none)" && diffForMode.files !== "(diff failed)"
+    diffForMode?.files && diffForMode.files !== "(none)" && diffForMode.files !== "(diff failed)"
       ? diffForMode.files.split("\n").filter(Boolean)
       : [];
   const dataResolution = resolveDataMode(DATA_MODE_RAW, changedList);
@@ -510,7 +492,7 @@ async function main() {
       process.exit(0);
     }
     log(`diff base=${diff.base} ${diff.shortstat}`);
-    log(`changed files:\n${diff.files}`);
+    if (!ATTACH) log(`changed files:\n${diff.files}`);
     const template = loadPrompt("verify-diff");
     prompt = fillTemplate(template, {
       DIFF_SUMMARY: diff.shortstat,
@@ -525,7 +507,7 @@ async function main() {
     prompt = fillTemplate(template, { DATA_MODE: dataMode, ACTION_BUDGET, BUDGET_USD });
   }
 
-  const electron = launchElectron(dataMode);
+  const electron = ATTACH ? null : launchElectron(dataMode);
   let killed = false;
   async function cleanup() {
     if (killed) return;
@@ -617,6 +599,7 @@ async function main() {
     const TOOL_RESULT_LOG_CAP = 4000;
     let toolIndex = 0;
     const toolIdToIndex = new Map();
+    let observedUi = false;
 
     function formatToolInput(input) {
       try {
@@ -661,6 +644,15 @@ async function main() {
         for (const block of msg.message.content ?? []) {
           if (block.type === "tool_result") {
             const idx = toolIdToIndex.get(block.tool_use_id) ?? "?";
+            if (
+              !block.is_error &&
+              Number.isInteger(idx) &&
+              /^mcp__chrome-devtools__(take_snapshot|take_screenshot|evaluate_script)$/.test(
+                toolCalls[idx - 1]?.name,
+              )
+            ) {
+              observedUi = true;
+            }
             const tag = block.is_error ? "error" : "result";
             const text = extractToolResultText(block);
             const capped =
@@ -696,7 +688,10 @@ async function main() {
     await cleanup();
 
     const finalText = textChunks.join("\n\n");
-    const parsed = extractFinalJson(finalText);
+    const parsed =
+      MODE === "verify-diff"
+        ? terminalVerification(resultMeta, observedUi, BUDGET_USD)
+        : extractFinalJson(finalText);
 
     const report = {
       mode: MODE,

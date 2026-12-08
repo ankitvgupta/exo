@@ -1,0 +1,17 @@
+{
+  "id": "draft-formal-001",
+  "description": "Invented analyzer case 2",
+  "email": {
+    "id": "synth-2",
+    "threadId": "synth-thread-2",
+    "from": "writer2@fixture.invalid",
+    "to": "recipient@fixture.invalid",
+    "subject": "License amendment decision",
+    "body": "Please confirm by 16:00 whether you approve the revised license fee. We cannot countersign until you approve.",
+    "date": "2030-01-02T10:00:00Z",
+    "snippet": "Please confirm by 16:00 whether you approve t"
+  },
+  "expected": {
+    "needs_reply": true
+  }
+}

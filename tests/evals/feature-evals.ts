@@ -199,7 +199,7 @@ function saveBaseline(feature: string, results: FixtureResult[]): void {
 // Runner
 // ============================================================
 
-async function runFeature(feature: string): Promise<FeatureReport> {
+async function runFeature(feature: string, requireBaselineRoster: boolean): Promise<FeatureReport> {
   const runFixture = FEATURES[feature];
   if (!runFixture) {
     throw new Error(`Unknown feature: ${feature}. Known: ${Object.keys(FEATURES).join(", ")}`);
@@ -207,18 +207,18 @@ async function runFeature(feature: string): Promise<FeatureReport> {
 
   const fixtures = loadFixtures(feature);
   if (fixtures.length === 0) {
-    console.warn(`[${feature}] no fixtures found in ${fixturesDir(feature)} — skipping`);
-    return {
-      feature,
-      fixturesRun: 0,
-      results: [],
-      regressions: [],
-      infraErrors: [],
-      judgeErrors: [],
-    };
+    throw new Error(`[${feature}] no fixtures found`);
   }
 
   const baseline = loadBaseline(feature);
+  const ids = new Set(fixtures.map((fixture) => fixture.id));
+  if (ids.size !== fixtures.length) throw new Error(`[${feature}] duplicate fixture IDs`);
+  if (requireBaselineRoster) {
+    const expected = Object.keys(baseline?.scores ?? {});
+    if (expected.length !== ids.size || !expected.every((id) => ids.has(id))) {
+      throw new Error(`[${feature}] fixture IDs do not match baseline`);
+    }
+  }
   const results: FixtureResult[] = [];
   const regressions: string[] = [];
   const infraErrors: string[] = [];
@@ -236,7 +236,7 @@ async function runFeature(feature: string): Promise<FeatureReport> {
       output = "";
     }
 
-    if (infraError) {
+    if (infraError !== undefined) {
       // Skip the judge entirely — grading an empty string against the
       // rubric would assign a low score and surface as a false regression.
       infraErrors.push(`${fixture.id}: ${infraError}`);
@@ -370,7 +370,7 @@ async function main(): Promise<void> {
   let anyInfraErrors = false;
   let anyJudgeErrors = false;
   for (const feature of targets) {
-    const report = await runFeature(feature);
+    const report = await runFeature(feature, all && !updateBaseline);
     reports.push(report);
     printReport(report);
     if (updateBaseline && report.fixturesRun > 0) {
@@ -399,7 +399,14 @@ async function main(): Promise<void> {
     for (const f of TODO_FEATURES) console.log(`  - ${f}`);
   }
 
-  console.log(`\nTotal fixtures run: ${reports.reduce((s, r) => s + r.fixturesRun, 0)}`);
+  const fixturesRun = reports.reduce((s, r) => s + r.fixturesRun, 0);
+  const graded = reports.reduce(
+    (n, r) =>
+      n + r.results.filter((result) => !result.judgeError && result.infraError === undefined).length,
+    0,
+  );
+  console.log(`\nTotal fixtures run: ${fixturesRun}`);
+  console.log(`Total completed grades: ${graded}`);
   if (anyInfraErrors) {
     console.error(
       "\nEval FAILED: infrastructure errors (runFixture threw — not a model regression).",
@@ -414,6 +421,7 @@ async function main(): Promise<void> {
     );
     process.exit(1);
   }
+  if (!graded || graded !== fixturesRun) throw new Error("Not every fixture received a grade");
   if (anyRegressions) {
     console.error("\nEval FAILED: regressions detected vs baseline");
     process.exit(1);

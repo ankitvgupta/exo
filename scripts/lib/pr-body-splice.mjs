@@ -106,8 +106,12 @@ export function writePrBody(prNumber, newBody) {
  *                     keep the local report and re-run after opening
  *                     a PR
  */
-export function injectIntoPrBody({ content, meta, name = DEFAULT_NAME }) {
-  const prNumber = getPrNumberForCurrentBranch();
+export function injectIntoPrBody({
+  content,
+  meta,
+  name = DEFAULT_NAME,
+  prNumber = getPrNumberForCurrentBranch(),
+}) {
   if (!prNumber) return "no-pr";
 
   const block = makeBlock(content, meta, name);

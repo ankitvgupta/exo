@@ -217,6 +217,36 @@ globalThis.fetch = async url => {
             self.assertEqual(result.returncode, code)
             self.assertFalse((self.root / ".pre-pr-report.md").exists())
 
+    def test_isolated_full_rejects_unsafe_network_and_wrong_runner_before_phases(self):
+        branch = "capy/exo-7-publication-review"
+        self.git("switch", "-qc", branch)
+        for file in ["scripts/pre-pr.mjs", "scripts/lib/agentic-helpers.mjs",
+                     "scripts/lib/isolated-pre-pr.mjs", "scripts/lib/pr-body-splice.mjs",
+                     "scripts/lib/pr-comment-upsert.mjs"]:
+            dest = self.root / file
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / file, dest)
+        self.write("tests/evals/runner.ts", "export const checked = true;\n")
+        self.git("add", "scripts", "tests")
+        self.git("commit", "-qm", "synthetic phase entry point")
+        head = self.git("rev-parse", "HEAD")
+        self.write("pr", json.dumps({"number": 42, "url": "https://github.com/ankitvgupta/exo/pull/42",
+                   "state": "OPEN", "baseRefName": "main", "baseRefOid": self.base,
+                   "headRefName": branch, "headRefOid": head, "isCrossRepository": False}))
+        self.write("bin/gh", '#!/bin/sh\ncat pr\n').chmod(0o755)
+        self.write("bin/docker", '#!/bin/sh\ncase "$*" in *Config.Labels*) echo live; exit;; esac\ncase "$1" in\n'
+                   f'inspect) echo "{"a"*64} true $NETWORK false";;\n'
+                   'exec) case "$*" in *"node -e "*) echo bad-source;; *) touch phase-ran;; esac;;\nesac\n').chmod(0o755)
+        self.env["PATH"] = str(self.root / "bin") + os.pathsep + self.env["PATH"]
+        (self.root / ".env.local").mkdir()
+        for network, flags in [("bridge", []), ("none", []), ("none", ["--quick"])]:
+            self.env["NETWORK"] = network
+            run = self.invoke("node", "scripts/pre-pr.mjs", "--isolated-full", *flags)
+            self.assertEqual(run.returncode, 1)
+            self.assertIn("no application phases or publisher", run.stderr)
+            self.assertFalse((self.root / "phase-ran").exists())
+            self.assertFalse((self.root / ".pre-pr-report.md").exists())
+
     def test_ci_publishes_status_only(self):
         handles = ["GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT", "GITHUB_ENV", "GITHUB_PATH", "GITHUB_STATE"]
         for key in handles:
