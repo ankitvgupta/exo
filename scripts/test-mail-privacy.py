@@ -218,13 +218,22 @@ globalThis.fetch = async url => {
             self.assertFalse((self.root / ".pre-pr-report.md").exists())
 
     def test_ci_publishes_status_only(self):
-        step = self.write("synthetic.sh", f"echo {CANARY}\necho {CANARY} >&2\nexit 9\n")
+        handles = ["GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT", "GITHUB_ENV", "GITHUB_PATH", "GITHUB_STATE"]
+        for key in handles:
+            self.env[key] = str(self.write(key, "untouched"))
+        self.write("child.sh", f"echo {CANARY}\necho {CANARY} >&2\n" +
+                   "".join(f'echo {CANARY} >> "${key}"\n' for key in handles) + "exit 9\n")
+        step = self.write("synthetic.sh", 'bash child.sh\n')
         result = self.invoke("bash", ROOT / ".github/quiet-ci.sh", step)
         self.assertEqual(result.returncode, 9)
         self.assertEqual(result.stdout + result.stderr, "")
+        for key in handles:
+            self.assertEqual(Path(self.env[key]).read_text(), "untouched")
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         self.assertIn("shell: bash .github/quiet-ci.sh {0}", workflow)
         self.assertNotIn("upload-artifact", workflow)
+        self.assertNotIn("uses: actions/cache@", workflow)
+        self.assertLess(workflow.index("uses: actions/cache/save@"), workflow.index("run: ./scripts/run-tests.sh"))
 
 
 if __name__ == "__main__":

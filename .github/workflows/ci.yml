@@ -106,16 +106,12 @@ jobs:
 
       - run: npm ci
 
-      - name: Get Playwright version for cache key
-        id: pw-version
-        run: echo "version=$(node -p "require('./package-lock.json').packages['node_modules/@playwright/test'].version")" >> "$GITHUB_OUTPUT"
-
-      - name: Cache apt packages for Electron
-        uses: actions/cache@v4
+      - name: Restore apt packages for Electron
+        uses: actions/cache/restore@v4
         id: apt-cache
         with:
           path: ~/apt-cache
-          key: apt-electron-chromium-${{ runner.os }}-pw${{ steps.pw-version.outputs.version }}
+          key: apt-electron-chromium-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
 
       - name: Install system dependencies for Electron
         run: |
@@ -133,6 +129,13 @@ jobs:
           # Save only our installed packages for next run
           rm -rf ~/apt-cache && mkdir -p ~/apt-cache
           sudo cp /var/cache/apt/archives/*.deb ~/apt-cache/ 2>/dev/null || true
+
+      - name: Save apt packages before tests can write output
+        if: steps.apt-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/apt-cache
+          key: ${{ steps.apt-cache.outputs.cache-primary-key }}
 
       - name: Build Electron app
         run: npm run build

@@ -19,7 +19,11 @@ The local pre-PR report, automation section in the PR description and
 automation comment use one generated phase/exit/duration summary. No
 subprocess tails, model prose or traces are included. Malformed, duplicate or
 unbounded generated sections stop the edit; existing authored prose is
-preserved, not certified. CI drops raw test artifact uploads and shell output.
+preserved, not certified. CI drops raw test artifact uploads, shell output and
+Actions command-file writes from shell steps. The apt cache is saved before
+the tests start. Ordinary build/test commands still run on GitHub-hosted
+runners; the application jobs do not receive Gmail or model credentials.
+This guards accidental publication, not network activity by hostile code.
 Prior revisions, manual uploads, arbitrary pasted prose, external review apps
 and release artifacts are outside this guarantee.
 
