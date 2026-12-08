@@ -592,6 +592,7 @@ async function main() {
       prompt,
       options: {
         model: "claude-sonnet-4-6",
+        ...(MODE === "verify-diff" ? { tools: [] } : {}),
         maxTurns: ACTION_BUDGET,
         maxBudgetUsd: BUDGET_USD,
         permissionMode: "bypassPermissions",

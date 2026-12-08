@@ -74,24 +74,20 @@ function saveBaseline(scores: Record<string, number>): void {
 
 // --- Runner ---
 
-async function runEval(fixtures: EvalFixture[]): Promise<EvalReport> {
+export async function runEval(
+  fixtures: EvalFixture[],
   // Pass the app's actual default analysis model. Constructing with no args
   // falls back to the retired legacy default (claude-sonnet-4-20250514 → 404).
-  const analyzer = new EmailAnalyzer(resolveModelId(DEFAULT_MODEL_CONFIG.analysis));
+  analyzer: Pick<EmailAnalyzer, "analyze"> = new EmailAnalyzer(
+    resolveModelId(DEFAULT_MODEL_CONFIG.analysis),
+  ),
+): Promise<EvalReport> {
   const results: EvalReport["results"] = [];
   const regressions: string[] = [];
   const baseline = loadBaseline();
 
   for (const fixture of fixtures) {
-    let actual: AnalysisResult;
-    try {
-      actual = await analyzer.analyze(fixture.email);
-    } catch (err) {
-      // Treat API errors as a zero score rather than crashing the whole run
-      const errMsg = err instanceof Error ? err.message : String(err);
-      console.error(`  FAIL [${fixture.id}]: ${errMsg}`);
-      actual = { needs_reply: !fixture.expected.needs_reply, reason: `Error: ${errMsg}` };
-    }
+    const actual = await analyzer.analyze(fixture.email);
 
     const scored = scoreDeterministic(fixture.id, actual, fixture.expected);
 

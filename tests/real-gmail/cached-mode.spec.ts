@@ -23,14 +23,8 @@ import {
 } from "@playwright/test";
 import path from "path";
 import { fileURLToPath } from "url";
-import {
-  requiredEnvCheck,
-  pingAccount,
-  makeRunId,
-  findOrCreateLabel,
-  deleteMessagesWithLabel,
-  deleteLabelByName,
-} from "./helpers/test-account";
+import type { useAppStore } from "../../src/renderer/store";
+import { requiredEnvCheck, pingAccount, makeRunId, getGmail } from "./helpers/test-account";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -138,62 +132,83 @@ test.describe("Real-Gmail Layer 9a — cached .dev-data", () => {
   });
 
   test("opening a thread shows the message body", async () => {
-    const firstThread = page.locator("div[data-thread-id]").first();
-    await firstThread.click();
-    // Body container — exact testid depends on how the app exposes it.
-    // Fall back to looking for SOME readable text in the email area.
-    await page.waitForTimeout(500);
-    const bodyText = await page.locator("body").innerText();
-    expect(bodyText.length).toBeGreaterThan(50);
+    // Opening an unread inbox thread marks it read on Gmail. Require an
+    // already-read fixture rather than changing another message or skipping.
+    const readThread = await page.evaluateHandle(() => {
+      const store = (window as Window & { __ZUSTAND_STORE__: typeof useAppStore })
+        .__ZUSTAND_STORE__;
+      const isRead = (button: HTMLButtonElement) => {
+        const id = button.parentElement?.dataset.threadId;
+        const messages = store.getState().emails.filter((email) => email.threadId === id);
+        return (
+          messages.length > 0 &&
+          messages.every(({ labelIds }) => labelIds && !labelIds.includes("UNREAD"))
+        );
+      };
+      const buttons = document.querySelectorAll<HTMLButtonElement>("div[data-thread-id] > button");
+      const button = Array.from(buttons).find((row) => row.checkVisibility() && isRead(row));
+      if (!button) throw new Error("Cached inbox requires an already-read thread");
+      // A background sync can change labels while Playwright waits for the click.
+      button.addEventListener(
+        "click",
+        (event) => {
+          if (!isRead(button)) event.stopImmediatePropagation();
+        },
+        { capture: true, once: true },
+      );
+      return button;
+    });
+    await readThread.click();
+    const loadedBody = page.locator(
+      '[data-ph-no-capture] > .whitespace-pre-wrap, iframe[title="Email content"]',
+    );
+    await expect(loadedBody.first()).toBeVisible();
+    expect(await page.evaluate(() => document.body.innerText.length)).toBeGreaterThan(50);
   });
 
   test("compose button opens compose view", async () => {
-    const composeButton = page.locator("button:has-text('Compose')");
+    const composeButton = page.getByRole("button", { name: "Compose", exact: true });
     await composeButton.click();
-    await expect(page.locator("text=New Message")).toBeVisible({ timeout: 5_000 });
+    const heading = page.getByText("New Message", { exact: true });
+    await expect(heading).toBeVisible();
     await page.keyboard.press("Escape");
-    await page.waitForTimeout(300);
+    await expect(heading).toBeHidden();
   });
 
   test("label tag round-trip — add and remove [exo-test-{runId}] via Gmail API", async () => {
     // Pure-API check that auth + label API work end-to-end. Doesn't
     // interact with the app UI — uses the helper directly.
     const labelName = `[${runId}]-roundtrip`;
-    const labelId = await findOrCreateLabel(labelName);
-    expect(labelId).toBeTruthy();
-
-    // Cleanup
-    const removed = await deleteLabelByName(labelName);
-    expect(removed).toBe(true);
+    const labels = getGmail().users.labels;
+    const created = await labels.create({
+      userId: "me",
+      requestBody: {
+        name: labelName,
+        labelListVisibility: "labelShow",
+        messageListVisibility: "show",
+      },
+    });
+    const id = created.data.id;
+    if (!id) throw new Error("Gmail created the run label without returning its ID");
+    try {
+      const saved = await labels.get({ userId: "me", id });
+      expect(saved.data.id === id && saved.data.name === labelName).toBe(true);
+    } finally {
+      const deleted = await labels.delete({ userId: "me", id });
+      expect(deleted.status).toBe(204);
+    }
   });
 
   test("search returns results", async () => {
-    // Type into the search input if present
-    const searchInput = page
-      .locator("[data-testid='search-input']")
-      .or(page.locator("input[placeholder*='Search']").first());
-    if (await searchInput.isVisible({ timeout: 1500 }).catch(() => false)) {
-      await searchInput.click();
-      await searchInput.fill("a");
-      await page.waitForTimeout(800);
-      // Either results appear or there's a "no results" state. Both are
-      // valid — we're just making sure search doesn't crash.
-      const threadAfter = page.locator("div[data-thread-id]").first();
-      const noResults = page.locator("text=/no results|nothing found/i");
-      const ok = await Promise.race([
-        threadAfter
-          .waitFor({ state: "visible", timeout: 5_000 })
-          .then(() => true)
-          .catch(() => false),
-        noResults
-          .waitFor({ state: "visible", timeout: 5_000 })
-          .then(() => true)
-          .catch(() => false),
-      ]);
-      expect(ok).toBe(true);
-    } else {
-      test.skip(true, "search input not found in current UI shape");
-    }
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    const input = page.getByPlaceholder("Search emails...", { exact: false });
+    await input.fill("a");
+    await input.press("Enter");
+    await expect(page.getByTestId("search-results-header")).toHaveText('Search results for "a"');
+    const result = page.locator("button[data-thread-id][data-email-id]").first();
+    const empty = page.getByText('No results found for "a"', { exact: true });
+    await expect(result.or(empty)).toBeVisible();
+    await page.getByRole("button", { name: "Close search" }).click();
   });
 
   test("settings panel opens without crashing", async () => {
@@ -205,23 +220,5 @@ test.describe("Real-Gmail Layer 9a — cached .dev-data", () => {
     }
     await expect(page.locator("text=Settings").first()).toBeVisible({ timeout: 5_000 });
     await page.keyboard.press("Escape");
-  });
-
-  // Cleanup hook for any messages/labels accidentally created during the run.
-  test.afterAll(async () => {
-    try {
-      // No-op if nothing was created — deleteMessagesWithLabel returns 0.
-      const labelName = `[${runId}]-roundtrip`;
-      await deleteLabelByName(labelName).catch(() => {});
-      // Cleanup any seed-test-style messages tagged with this runId
-      const seedLabel = await findOrCreateLabel(runId).catch(() => null);
-      if (seedLabel) {
-        const n = await deleteMessagesWithLabel(seedLabel);
-        if (n > 0) console.log(`[real-gmail 9a] cleaned up ${n} test messages`);
-        await deleteLabelByName(runId).catch(() => {});
-      }
-    } catch (err) {
-      console.warn("[real-gmail 9a] cleanup failed:", err);
-    }
   });
 });

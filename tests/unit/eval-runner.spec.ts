@@ -5,11 +5,21 @@
  * comparison (regression detection).
  */
 import { test, expect } from "@playwright/test";
-import { loadFixtures } from "../evals/runner";
+import { loadFixtures, runEval } from "../evals/runner";
 import { scoreDeterministic, type EvalFixtureExpected } from "../evals/scoring/deterministic";
 import type { AnalysisResult } from "../../src/shared/types";
 
 test.describe("Eval fixtures", () => {
+  test("a provider failure cannot be scored as a completed prediction", async () => {
+    await expect(
+      runEval(loadFixtures(), {
+        analyze: async () => {
+          throw new Error("provider unavailable");
+        },
+      }),
+    ).rejects.toThrow("provider unavailable");
+  });
+
   test("all 8 fixtures load successfully with required fields", () => {
     const fixtures = loadFixtures();
 
