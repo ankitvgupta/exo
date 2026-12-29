@@ -30,9 +30,7 @@ export function makeBlock(content, meta = {}, name = DEFAULT_NAME) {
   const metaPairs = Object.entries(meta)
     .map(([k, v]) => `${k}=${v}`)
     .join(" ");
-  const startMarker = metaPairs
-    ? `<!-- ${name}-START ${metaPairs} -->`
-    : `<!-- ${name}-START -->`;
+  const startMarker = metaPairs ? `<!-- ${name}-START ${metaPairs} -->` : `<!-- ${name}-START -->`;
   const endMarker = `<!-- ${name}-END -->`;
   return `${startMarker}\n${content}\n${endMarker}`;
 }
@@ -63,11 +61,7 @@ export function spliceBody(body, block, name = DEFAULT_NAME) {
     return body.slice(0, startIdx).trimEnd() + "\n\n" + block + "\n";
   }
 
-  const before = body.slice(0, startIdx).trimEnd();
-  const after = body.slice(endIdx + endMarker.length).trimStart();
-  const sep = before.length > 0 ? "\n\n" : "";
-  const trailer = after.length > 0 ? "\n\n" + after : "\n";
-  return before + sep + block + trailer;
+  return body.slice(0, startIdx) + block + body.slice(endIdx + endMarker.length);
 }
 
 /**
@@ -77,9 +71,11 @@ export function spliceBody(body, block, name = DEFAULT_NAME) {
  */
 export function getPrNumberForCurrentBranch() {
   try {
-    const out = execSync('gh pr view --json number --jq .number', {
+    const out = execSync("gh pr view --json number --jq .number", {
       stdio: ["ignore", "pipe", "pipe"],
-    }).toString().trim();
+    })
+      .toString()
+      .trim();
     const n = parseInt(out, 10);
     return Number.isFinite(n) ? n : null;
   } catch {
@@ -98,7 +94,7 @@ export function writePrBody(prNumber, newBody) {
   // for bodies with backticks / dollar signs / newlines.
   const arg = prNumber ? String(prNumber) : "";
   const cmd = `gh pr edit ${arg} --body-file -`;
-  execSync(cmd, { input: newBody, stdio: ["pipe", "inherit", "inherit"] });
+  execSync(cmd, { input: newBody, stdio: ["pipe", "ignore", "pipe"] });
 }
 
 /**
@@ -110,12 +106,38 @@ export function writePrBody(prNumber, newBody) {
  *                     keep the local report and re-run after opening
  *                     a PR
  */
-export function injectIntoPrBody({ content, meta, name = DEFAULT_NAME }) {
-  const prNumber = getPrNumberForCurrentBranch();
+export function injectIntoPrBody({
+  content,
+  meta,
+  name = DEFAULT_NAME,
+  prNumber = getPrNumberForCurrentBranch(),
+}) {
   if (!prNumber) return "no-pr";
 
   const block = makeBlock(content, meta, name);
   const currentBody = readPrBody(prNumber);
+  const markers = currentBody.split(/\r?\n/).filter((line) => line.includes(`<!-- ${name}-`));
+  if (
+    markers.length &&
+    (markers.length !== 2 ||
+      !new RegExp(`^<!-- ${name}-START SHA=[0-9a-f]{7,64} mode=(?:quick|full|full-sync) -->$`).test(
+        markers[0],
+      ) ||
+      markers[1] !== `<!-- ${name}-END -->`)
+  ) {
+    throw new Error("Unverified report envelope; body unchanged");
+  }
+  const authored = markers.length
+    ? currentBody.slice(0, currentBody.indexOf(markers[0])) +
+      currentBody.slice(currentBody.indexOf(markers[1]) + markers[1].length)
+    : currentBody;
+  if (
+    /^\*\*Pre-PR verdict\*\*:|^## .*Pre-PR verification —|Agentic verification — literal trace/m.test(
+      authored,
+    )
+  ) {
+    throw new Error("Unbounded verification section; body unchanged");
+  }
   const startRe = new RegExp(`<!-- ${name}-START[^>]*-->`);
   const already = startRe.test(currentBody);
   const newBody = spliceBody(currentBody, block, name);

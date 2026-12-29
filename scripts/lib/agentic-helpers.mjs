@@ -18,7 +18,7 @@
  * soft-passes some inconclusive-with-0-anomalies runs (live evidence:
  * managed-agents PR #7, a 6-anomaly verdict misread as inconclusive).
  */
-export function extractFinalJson(text) {
+export function extractFinalJson(text, trailingOnly = false) {
   let last = null;
   for (let i = 0; i < text.length; i++) {
     if (text[i] !== "{") continue;
@@ -26,7 +26,12 @@ export function extractFinalJson(text) {
     if (end === -1) continue;
     try {
       const parsed = JSON.parse(text.slice(i, end + 1));
-      if (parsed && typeof parsed === "object" && "verdict" in parsed) {
+      if (
+        parsed &&
+        typeof parsed === "object" &&
+        "verdict" in parsed &&
+        (!trailingOnly || /^(?:\s*```)?\s*$/.test(text.slice(end + 1)))
+      ) {
         last = parsed;
         i = end; // don't re-scan inside an object we already accepted
       }
@@ -35,6 +40,45 @@ export function extractFinalJson(text) {
     }
   }
   return last;
+}
+
+export function terminalVerification(result, observedUi, budget) {
+  if (
+    result?.subtype !== "success" ||
+    result.is_error !== false ||
+    result.stop_reason !== "end_turn" ||
+    typeof result.result !== "string" ||
+    !Number.isFinite(result.total_cost_usd) ||
+    result.total_cost_usd <= 0 ||
+    result.total_cost_usd > budget ||
+    !Number.isSafeInteger(result.num_turns) ||
+    result.num_turns < 1
+  ) {
+    throw new Error("Agentic verification did not complete a successful SDK turn within budget");
+  }
+  const parsed = extractFinalJson(result.result, true);
+  if (parsed && !["A", "B", "C", "D", "E", "F"].includes(parsed.category)) {
+    throw new Error("Invalid terminal category: expected one uppercase letter A-F");
+  }
+  if (
+    !parsed ||
+    !["pass", "fail", "inconclusive"].includes(parsed.verdict) ||
+    typeof parsed.summary !== "string" ||
+    !parsed.summary.trim() ||
+    !Array.isArray(parsed.anomalies) ||
+    !parsed.anomalies.every(
+      (a) =>
+        a &&
+        typeof a === "object" &&
+        typeof a.type === "string" &&
+        typeof a.description === "string" &&
+        a.description.trim(),
+    ) ||
+    (parsed.verdict === "pass" && !observedUi)
+  ) {
+    throw new Error("Missing typed terminal verdict or successful UI observation");
+  }
+  return parsed;
 }
 
 /** Index of the `}` closing the `{` at `start`, honoring JSON string
@@ -116,6 +160,7 @@ export function renderReportMd(report) {
   lines.push("");
   lines.push(`- **SHA**: \`${report.sha}\``);
   lines.push(`- **Verdict**: ${report.verdict}`);
+  if (report.category) lines.push(`- **Category**: ${report.category}`);
   lines.push(`- **Anomalies**: ${report.anomalies.length}`);
   lines.push(`- **Actions**: ${report.actions} (${report.tool_calls_summary ?? "—"})`);
   if (report.cost_usd !== null && report.cost_usd !== undefined) {

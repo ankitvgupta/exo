@@ -1,0 +1,17 @@
+{
+  "id": "no-reply-newsletter-001",
+  "description": "Invented analyzer case 5",
+  "email": {
+    "id": "synth-5",
+    "threadId": "synth-thread-5",
+    "from": "notice5@fixture.invalid",
+    "to": "recipient@fixture.invalid",
+    "subject": "Weekly ceramics digest",
+    "body": "This week in ceramics: a glaze exhibition opens on Saturday. This is an automated subscription bulletin.",
+    "date": "2030-01-05T10:00:00Z",
+    "snippet": "This week in ceramics: a glaze exhibition ope"
+  },
+  "expected": {
+    "needs_reply": false
+  }
+}

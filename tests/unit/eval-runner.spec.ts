@@ -5,11 +5,54 @@
  * comparison (regression detection).
  */
 import { test, expect } from "@playwright/test";
-import { loadFixtures } from "../evals/runner";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { analyzerCommand, analyzerOutcomes } from "../../scripts/lib/isolated-pre-pr.mjs";
+import { loadFixtures, runEval } from "../evals/runner";
 import { scoreDeterministic, type EvalFixtureExpected } from "../evals/scoring/deterministic";
 import type { AnalysisResult } from "../../src/shared/types";
 
 test.describe("Eval fixtures", () => {
+  test("records oracle mismatches separately from parse failures, without model text", async () => {
+    const [first, second, third] = loadFixtures(
+      fileURLToPath(new URL("../evals/synthetic-smoke/fixtures/", import.meta.url)),
+    );
+    let i = 0;
+    const outcomes: number[] = [];
+    await expect(runEval([first, second, third], {
+      analyze: async () => {
+        if (i++ === 0) return { needs_reply: !first.expected.needs_reply, reason: "private text" };
+        if (i === 2) return { needs_reply: false, reason: "Failed to parse analysis - skipping for safety" };
+        throw new Error("provider unavailable");
+      },
+    }, (valid, correct) => outcomes.push(Number(valid) * 2 + Number(correct)))).rejects.toThrow("provider unavailable");
+    expect(analyzerOutcomes([first.id, second.id, third.id], Buffer.from(outcomes))).toEqual([
+      { id: first.id, valid: true, correct: false },
+      { id: second.id, valid: false, correct: !second.expected.needs_reply },
+      { id: third.id, valid: null, correct: null },
+    ]);
+  });
+
+  test("only the diagnostic descriptor crosses the process boundary", () => {
+    const program = 'process.stdout.write("private stdout");process.stderr.write("private stderr");require("fs").writeSync(3,Buffer.from([2]));process.exitCode=1';
+    const [command, ...args] = analyzerCommand(process.execPath, ["-e", program, "--"]);
+    const result = spawnSync(command, args);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toEqual(Buffer.from([2]));
+    expect(result.stderr.length).toBe(0);
+    expect(() => analyzerOutcomes(["case"], Buffer.from("private text"))).toThrow();
+  });
+
+  test("a provider failure cannot be scored as a completed prediction", async () => {
+    await expect(
+      runEval(loadFixtures(), {
+        analyze: async () => {
+          throw new Error("provider unavailable");
+        },
+      }),
+    ).rejects.toThrow("provider unavailable");
+  });
+
   test("all 8 fixtures load successfully with required fields", () => {
     const fixtures = loadFixtures();
 

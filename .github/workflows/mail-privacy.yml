@@ -1,0 +1,17 @@
+name: Mail privacy
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  outgoing:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check every proposed commit
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          TIP: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/mail-privacy.py range "$BASE" "$TIP"

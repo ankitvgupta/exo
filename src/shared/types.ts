@@ -300,12 +300,11 @@ export const ModelTierSchema = z.enum(["haiku", "sonnet", "opus"]);
 export type ModelTier = z.infer<typeof ModelTierSchema>;
 
 // Centralized mapping from tier to model ID. Update these when new model versions ship.
-// Note: sonnet maps to 4.5 (not the legacy 4.0 default) — this is an intentional upgrade.
 // Opus uses the non-date-stamped alias because no pinned snapshot is available yet for 4.6.
 // Pin to a date-stamped ID (e.g. "claude-opus-4-6-YYYYMMDD") once Anthropic publishes one.
 export const MODEL_TIER_IDS: Record<ModelTier, string> = {
   haiku: "claude-haiku-4-5-20251001",
-  sonnet: "claude-sonnet-4-5-20250929",
+  sonnet: "claude-sonnet-4-6",
   opus: "claude-opus-4-6",
 };
 
