@@ -289,6 +289,19 @@ export function getAllEmailIds(accountId?: string): string[] {
   return (stmt.all() as Array<{ id: string }>).map((row) => row.id);
 }
 
+export function getPendingInboxAnalysisIds(limit: number): string[] {
+  return getDatabase()
+    .prepare(
+      `SELECT e.id FROM emails e
+       WHERE (e.label_ids IS NULL OR instr(e.label_ids, '"INBOX"') > 0)
+         AND (e.label_ids IS NULL OR instr(e.label_ids, '"SENT"') = 0)
+         AND NOT EXISTS (SELECT 1 FROM analyses a WHERE a.email_id = e.id)
+       ORDER BY e.fetched_at DESC, e.rowid DESC LIMIT ?`,
+    )
+    .pluck()
+    .all(limit);
+}
+
 export function saveEmail(email: Email, accountId: string = "default"): void {
   const db = getDatabase();
   // Strip oversized inline data: URIs at the write boundary. The renderer

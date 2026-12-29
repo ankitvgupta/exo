@@ -429,7 +429,9 @@ export function registerSettingsIpc(): void {
       if (currentConfig.localAnalysisModel !== newConfig.localAnalysisModel) {
         if (newConfig.localAnalysisModel === undefined) localOllamaRuntime.stop();
         else localOllamaRuntime.invalidate();
-        prefetchService.analysisProviderChanged();
+        prefetchService
+          .analysisProviderChanged(currentConfig.localAnalysisModel === undefined)
+          .catch((err) => log.error({ err }, "[Prefetch] Failed to queue pending analysis"));
       }
 
       // If githubToken changed, propagate to auto-updater immediately

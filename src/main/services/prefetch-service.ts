@@ -11,6 +11,7 @@ import {
   getFirstEmailIdForThread,
   isThreadFullyAnalyzed,
   getInboxEmails,
+  getPendingInboxAnalysisIds,
   saveArchiveReady,
   getAnalyzedArchiveThreadIds,
   getAccounts,
@@ -61,6 +62,7 @@ type PrefetchStatus = "idle" | "running" | "error";
 interface PrefetchTask {
   emailId: string;
   type: "analysis" | "sender-profile" | "agent-draft" | "archive-ready";
+  localOptIn?: AbortSignal;
   threadId?: string; // Used for archive-ready tasks
   accountId?: string; // Used for archive-ready deduplication
   priority: number; // Lower = higher priority
@@ -201,7 +203,7 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
    * Queue emails for prefetching
    * This is the main entry point - call this when new emails arrive
    */
-  async queueEmails(emailIds: string[]): Promise<void> {
+  async queueEmails(emailIds: string[], localOptIn?: AbortSignal): Promise<void> {
     log.info(`[Prefetch] Queueing ${emailIds.length} emails for prefetch`);
 
     const queued = new Set(this.queue.filter((t) => t.type === "analysis").map((t) => t.emailId));
@@ -219,6 +221,7 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
         this.queue.push({
           emailId,
           type: "analysis",
+          localOptIn,
           priority: 0, // Analysis first
         });
       }
@@ -683,7 +686,7 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
   private async processTask(task: PrefetchTask): Promise<void> {
     switch (task.type) {
       case "analysis":
-        await this.processAnalysis(task.emailId);
+        await this.processAnalysis(task.emailId, task.localOptIn);
         break;
       case "sender-profile":
         await this.processSenderProfile(task.emailId);
@@ -697,10 +700,11 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
     }
   }
 
-  private async processAnalysis(emailId: string): Promise<void> {
-    if (this.processedAnalysis.has(emailId)) return;
+  private async processAnalysis(emailId: string, localOptIn?: AbortSignal): Promise<void> {
+    if (localOptIn?.aborted || this.processedAnalysis.has(emailId)) return;
 
     const email = getEmail(emailId);
+    if (localOptIn && (email?.analysis || email?.labelIds?.includes("SENT"))) return;
     if (!email || (email.labelIds && !email.labelIds.includes("INBOX"))) {
       this.localFailures.delete(emailId);
       this.processedAnalysis.add(emailId);
@@ -752,7 +756,7 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
       // Notify renderer that this email was analyzed
       const notify = await getNotifyFn();
       notify(emailId);
-      if (signal.aborted) return;
+      if (signal.aborted || localOptIn) return;
 
       // Queue follow-up tasks based on analysis result
       const config = getConfig();
@@ -830,8 +834,8 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
       }
     } catch (error) {
       if (signal.aborted) {
-        if (!localOllamaRuntime.signal.aborted && !getEmail(emailId)?.analysis) {
-          this.queue.push({ emailId, type: "analysis", priority: 0 });
+        if (!localOptIn && !localOllamaRuntime.signal.aborted) {
+          await this.queueEmails([emailId]);
         }
         return;
       }
@@ -872,11 +876,18 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
     }
   }
 
-  analysisProviderChanged(): void {
+  async analysisProviderChanged(startingLocal: boolean): Promise<void> {
+    this.queue = this.queue.filter((task) => !task.localOptIn);
     const retry = [...this.localFailures.keys()];
     this.localFailures.clear();
     this.emitProgress();
-    if (retry.length) void this.queueEmails(retry);
+    if (retry.length) await this.queueEmails(retry);
+    if (!startingLocal || process.env.EXO_DISABLE_PREFETCH === "true") return;
+    const signal = localOllamaRuntime.signal;
+    const { emailSyncService } = await import("./email-sync");
+    if (signal.aborted || emailSyncService.hasFirstSyncPending()) return;
+    const pending = getPendingInboxAnalysisIds(10);
+    if (pending.length) await this.queueEmails(pending, signal);
   }
 
   private async processSenderProfile(emailId: string): Promise<void> {
