@@ -250,14 +250,16 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
   });
   const opencodeRuntimeAvailable = isAgentRuntimeAvailable("opencode", runtimeGates);
   const hostlerRuntimeAvailable = isAgentRuntimeAvailable("hostler", runtimeGates);
-  const drafterConfigured = Boolean(
+  const hasDrafterKey = Boolean(
     generalConfig?.anthropicApiKey?.trim() ||
-    resolveAgentOllamaConfig({ featureProviders, ollamaCloud: generalConfig?.ollamaCloud }) ||
+    resolveAgentOllamaConfig({ featureProviders, ollamaCloud: generalConfig?.ollamaCloud }),
+  );
+  const drafterConfigured =
+    hasDrafterKey ||
     (effectiveBackgroundProvider === DEFAULT_BACKGROUND_AGENT_PROVIDER &&
       claudeAuthStatus === "authenticated") ||
     (effectiveBackgroundProvider !== DEFAULT_BACKGROUND_AGENT_PROVIDER &&
-      effectiveBackgroundProvider !== "opencode"),
-  );
+      effectiveBackgroundProvider !== "opencode");
 
   useEffect(() => {
     if (prompts) {
@@ -371,9 +373,16 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
     return cleanup;
   }, []);
 
-  // Check Claude CLI availability and auth status when Agents tab is shown.
+  const checkClaudeLogin =
+    activeTab === "agents" ||
+    (activeTab === "general" &&
+      generalConfigFresh &&
+      generalConfig?.autoDraft?.enabled === false &&
+      !hasDrafterKey &&
+      effectiveBackgroundProvider === DEFAULT_BACKGROUND_AGENT_PROVIDER);
   useEffect(() => {
-    if (activeTab !== "agents") return;
+    if (!checkClaudeLogin) return;
+    let current = true;
     setClaudeAuthStatus("checking");
     (
       window.api.agent.claudeAuthStatus() as Promise<{
@@ -382,6 +391,7 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
       }>
     )
       .then((result) => {
+        if (!current) return;
         if (result.success && result.data) {
           setClaudeCliAvailable(result.data.cliAvailable);
           setClaudeAuthStatus(result.data.authenticated ? "authenticated" : "not_authenticated");
@@ -392,10 +402,14 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
         }
       })
       .catch(() => {
+        if (!current) return;
         setClaudeCliAvailable(false);
         setClaudeAuthStatus("not_authenticated");
       });
-  }, [activeTab]);
+    return () => {
+      current = false;
+    };
+  }, [checkClaudeLogin]);
 
   // Fetch calendar list when Calendar tab is shown
   useEffect(() => {
@@ -1439,6 +1453,7 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
                           </div>
                           <div className="flex items-center gap-2">
                             <select
+                              disabled={!generalConfigFresh}
                               value={
                                 localModel ?? (externalRuntime ? backgroundAgentProvider : provider)
                               }
@@ -2762,7 +2777,7 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
                     <button
                       type="button"
                       className="underline"
-                      onClick={() => void window.api.prefetch.processAll()}
+                      onClick={() => void window.api.prefetch.retryAnalysis()}
                     >
                       Retry pending work
                     </button>

@@ -62,7 +62,7 @@ type PrefetchStatus = "idle" | "running" | "error";
 interface PrefetchTask {
   emailId: string;
   type: "analysis" | "sender-profile" | "agent-draft" | "archive-ready";
-  localOptIn?: AbortSignal;
+  localOptIn?: boolean;
   threadId?: string; // Used for archive-ready tasks
   accountId?: string; // Used for archive-ready deduplication
   priority: number; // Lower = higher priority
@@ -108,7 +108,7 @@ class PrefetchService {
   private isRunning = false;
   private queue: PrefetchTask[] = [];
   private status: PrefetchStatus = "idle";
-  private localFailures = new Map<string, string>();
+  private localFailures = new Map<string, { reason: string; localOptIn?: boolean }>();
   private currentTask?: PrefetchTask;
   private archiveReadyAnalyzer: ArchiveReadyAnalyzer | null = null;
 
@@ -203,12 +203,14 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
    * Queue emails for prefetching
    * This is the main entry point - call this when new emails arrive
    */
-  async queueEmails(emailIds: string[], localOptIn?: AbortSignal): Promise<void> {
+  async queueEmails(emailIds: string[], localOptIn = false): Promise<void> {
     log.info(`[Prefetch] Queueing ${emailIds.length} emails for prefetch`);
 
     const queued = new Set(this.queue.filter((t) => t.type === "analysis").map((t) => t.emailId));
     for (const emailId of emailIds) {
       if (queued.has(emailId)) continue;
+      const failed = this.localFailures.get(emailId);
+      this.localFailures.delete(emailId);
       // First, queue analysis if not already analyzed
       const email = getEmail(emailId);
       if (!email) continue;
@@ -221,7 +223,7 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
         this.queue.push({
           emailId,
           type: "analysis",
-          localOptIn,
+          localOptIn: localOptIn || failed?.localOptIn,
           priority: 0, // Analysis first
         });
       }
@@ -700,8 +702,9 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
     }
   }
 
-  private async processAnalysis(emailId: string, localOptIn?: AbortSignal): Promise<void> {
-    if (localOptIn?.aborted || this.processedAnalysis.has(emailId)) return;
+  private async processAnalysis(emailId: string, localOptIn?: boolean): Promise<void> {
+    if (this.processedAnalysis.has(emailId)) return;
+    if (localOptIn && getConfig().localAnalysisModel === undefined) return;
 
     const email = getEmail(emailId);
     if (localOptIn && (email?.analysis || email?.labelIds?.includes("SENT"))) return;
@@ -834,8 +837,8 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
       }
     } catch (error) {
       if (signal.aborted) {
-        if (!localOptIn && !localOllamaRuntime.signal.aborted) {
-          await this.queueEmails([emailId]);
+        if (!localOllamaRuntime.signal.aborted) {
+          await this.queueEmails([emailId], localOptIn);
         }
         return;
       }
@@ -843,11 +846,11 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
       if (getConfig().localAnalysisModel !== undefined) {
         const reason =
           error instanceof LocalDecisionUnavailable ? error.message : "Local analysis failed.";
-        this.localFailures.set(emailId, reason);
+        this.localFailures.set(emailId, { reason, localOptIn });
         if (error instanceof LocalDecisionUnavailable && !(error instanceof InvalidLocalDecision)) {
           this.queue = this.queue.filter((task) => {
             if (task.type !== "analysis") return true;
-            this.localFailures.set(task.emailId, reason);
+            this.localFailures.set(task.emailId, { reason, localOptIn: task.localOptIn });
             return false;
           });
         }
@@ -876,18 +879,20 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
     }
   }
 
-  async analysisProviderChanged(startingLocal: boolean): Promise<void> {
-    this.queue = this.queue.filter((task) => !task.localOptIn);
-    const retry = [...this.localFailures.keys()];
-    this.localFailures.clear();
+  async retryLocalAnalysis(): Promise<void> {
+    if (!this.localFailures.size) return;
+    await this.queueEmails([...this.localFailures.keys()]);
     this.emitProgress();
-    if (retry.length) await this.queueEmails(retry);
-    if (!startingLocal || process.env.EXO_DISABLE_PREFETCH === "true") return;
+  }
+
+  async analysisProviderChanged(startingLocal: boolean): Promise<void> {
     const signal = localOllamaRuntime.signal;
+    await this.retryLocalAnalysis();
+    if (!startingLocal || process.env.EXO_DISABLE_PREFETCH === "true") return;
     const { emailSyncService } = await import("./email-sync");
     if (signal.aborted || emailSyncService.hasFirstSyncPending()) return;
     const pending = getPendingInboxAnalysisIds(10);
-    if (pending.length) await this.queueEmails(pending, signal);
+    if (pending.length) await this.queueEmails(pending, true);
   }
 
   private async processSenderProfile(emailId: string): Promise<void> {
@@ -1322,7 +1327,7 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
 
     return {
       status: this.status,
-      localAnalysisError: this.localFailures.values().next().value,
+      localAnalysisError: this.localFailures.values().next().value?.reason,
       queueLength: this.queue.length,
       currentTask: this.currentTask
         ? {

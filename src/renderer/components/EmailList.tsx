@@ -759,7 +759,7 @@ function EmailListImpl() {
             className="shrink-0 font-medium underline"
             onClick={async () => {
               try {
-                const result: IpcResponse<void> = await window.api.prefetch.processAll();
+                const result: IpcResponse<void> = await window.api.prefetch.retryAnalysis();
                 if (!result.success) useAppStore.getState().setError(result.error);
               } catch {
                 useAppStore.getState().setError("Could not retry local triage.");

@@ -5,10 +5,10 @@ import { z } from "zod";
 import { ConfigSchema, DEFAULT_MODEL_CONFIG } from "../../src/shared/types";
 import { closeApp } from "./launch-helpers";
 
-async function launchDemo(testInfo: TestInfo) {
+async function launchDemo(testInfo: TestInfo, authenticated = false) {
   const dataDir = testInfo.outputPath("user-data");
   await mkdir(dataDir, { recursive: true });
-  return electron.launch({
+  const app = await electron.launch({
     args: [path.resolve("out/main/index.js")],
     env: {
       ...process.env,
@@ -19,6 +19,15 @@ async function launchDemo(testInfo: TestInfo) {
       EXO_DISABLE_PREFETCH: "true",
     },
   });
+  await app.firstWindow();
+  await app.evaluate(({ ipcMain }, loggedIn) => {
+    ipcMain.removeHandler("agent:claude-auth-status");
+    ipcMain.handle("agent:claude-auth-status", () => ({
+      success: true,
+      data: { cliAvailable: true, authenticated: loggedIn },
+    }));
+  }, authenticated);
+  return app;
 }
 
 test("local triage is opt-in and leaves the configured cloud analysis intact", async ({}, testInfo) => {
@@ -119,6 +128,29 @@ test("local setup keeps automatic drafts off until explicitly enabled", async ({
     await expect
       .poll(read)
       .toMatchObject({ localAnalysisModel: "d1:2b", autoDraft: { enabled: true } });
+  } finally {
+    await closeApp(app);
+  }
+});
+
+test("General recognizes a saved Claude login without visiting Agents", async ({}, testInfo) => {
+  const app = await launchDemo(testInfo, true);
+  try {
+    const page = await app.firstWindow();
+    const settings = page.locator("button[title='Settings']");
+    await settings.waitFor();
+    await page.evaluate(() =>
+      window.api.settings.set({ localAnalysisModel: "d1:2b", autoDraft: { enabled: false } }),
+    );
+    await settings.click();
+    const automatic = page.getByLabel("Automatically draft replies to Priority emails");
+    await expect(automatic).toBeEnabled();
+    await expect(automatic).not.toBeChecked();
+    await automatic.check();
+    await page.getByRole("button", { name: "Save Changes", exact: true }).click();
+    await expect
+      .poll(() => page.evaluate(() => window.api.settings.get()))
+      .toMatchObject({ success: true, data: { autoDraft: { enabled: true } } });
   } finally {
     await closeApp(app);
   }
