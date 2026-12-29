@@ -81,6 +81,7 @@ loadEnvFile(join(__dirname, "..", ".env"));
 
 const TEST_ACCOUNT = process.env.EXOEMAILTEST_EMAIL ?? "";
 const SEED_LABEL = "exo-seed";
+const READ_THREAD_FIXTURE_ID = "sched-3-calendar-invite";
 const TARGET_COUNT_DEFAULT = 80;
 const OAUTH_SCOPES = ["https://www.googleapis.com/auth/gmail.modify"];
 // Match the loopback redirect the main app uses — the OAuth client in
@@ -480,11 +481,13 @@ async function main() {
   for (let i = 0; i < ALL_FIXTURES.length; i++) {
     const fixture = ALL_FIXTURES[i];
     const { raw } = buildRawMessage(fixture, i, idToMessageId);
+    const labelIds =
+      fixture.id === READ_THREAD_FIXTURE_ID ? ["INBOX", labelId] : ["INBOX", "UNREAD", labelId];
     try {
       await gmail.users.messages.insert({
         userId: "me",
         internalDateSource: "dateHeader",
-        requestBody: { raw, labelIds: ["INBOX", "UNREAD", labelId] },
+        requestBody: { raw, labelIds },
       });
       inserted++;
       if (inserted % 10 === 0 || inserted === ALL_FIXTURES.length) {
