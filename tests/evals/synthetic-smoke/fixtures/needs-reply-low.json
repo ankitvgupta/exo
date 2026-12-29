@@ -1,0 +1,17 @@
+{
+  "id": "needs-reply-low-001",
+  "description": "Invented analyzer case 4",
+  "email": {
+    "id": "synth-4",
+    "threadId": "synth-thread-4",
+    "from": "writer4@fixture.invalid",
+    "to": "recipient@fixture.invalid",
+    "subject": "A possible introduction",
+    "body": "I build ceramic switches. If an introduction to our studio would be useful, would you like me to arrange one? There is no hurry.",
+    "date": "2030-01-04T10:00:00Z",
+    "snippet": "I build ceramic switches. If an introduction "
+  },
+  "expected": {
+    "needs_reply": true
+  }
+}
