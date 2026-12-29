@@ -5,6 +5,21 @@ const TRUNCATED = `\n\n[diff truncated at ${PATCH_LIMIT} characters]`;
 const MAX_INPUT = 512 * 1024;
 const commit = /^[0-9a-f]{40}$/;
 const editorPackages = ["@tiptap/core", "@tiptap/pm"];
+const tiersPath = "src/shared/types.ts";
+const sonnetId = /^claude-sonnet-[0-9][0-9-]{0,31}$/;
+
+export function sonnetTierChange(before, after) {
+  const read = (text) => {
+    const map = /^export const MODEL_TIER_IDS: Record<ModelTier, string> = \{\n([^}]+)\n\};$/m.exec(
+      text,
+    );
+    const ids = [...(map?.[1] ?? "").matchAll(/^\s*sonnet: "([^"]+)",$/gm)];
+    return ids.length === 1 && sonnetId.test(ids[0][1]) ? ids[0][1] : null;
+  };
+  const from = read(before),
+    to = read(after);
+  return from && to && from !== to ? { from, to } : null;
+}
 const version =
   /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const validVersion = (v) =>
@@ -84,6 +99,13 @@ export function readAgenticDiffScope(repoRoot) {
       files,
       shortstat,
       patch: patch.length > PATCH_LIMIT ? patch.slice(0, PATCH_LIMIT) + TRUNCATED : patch,
+      sonnetChange: files.split("\n").includes(tiersPath)
+        ? sonnetTierChange(
+            ...[base, sha].map((rev) =>
+              git("ls-tree", rev, "--", tiersPath).trim() ? git("show", `${rev}:${tiersPath}`) : "",
+            ),
+          )
+        : null,
       editorChanges: files.split("\n").includes("package-lock.json")
         ? editorLockChanges(readLock(base), readLock(sha))
         : [],
@@ -107,13 +129,22 @@ export async function readAttachedDiffScope(input) {
     if (
       !scope ||
       typeof scope !== "object" ||
-      Object.keys(scope).sort().join(",") !== "base,editorChanges,files,patch,sha,shortstat" ||
+      Object.keys(scope).sort().join(",") !==
+        "base,editorChanges,files,patch,sha,shortstat,sonnetChange" ||
       !validEditorChanges(scope.editorChanges) ||
       typeof scope.sha !== "string" ||
       !commit.test(scope.sha) ||
       typeof scope.base !== "string" ||
       !commit.test(scope.base) ||
       typeof scope.files !== "string" ||
+      (scope.sonnetChange !== null &&
+        (!scope.sonnetChange ||
+          Object.keys(scope.sonnetChange).sort().join(",") !== "from,to" ||
+          ![scope.sonnetChange.from, scope.sonnetChange.to].every(
+            (id) => typeof id === "string" && sonnetId.test(id),
+          ) ||
+          scope.sonnetChange.from === scope.sonnetChange.to ||
+          !scope.files.split("\n").includes(tiersPath))) ||
       !scope.files.trim() ||
       (scope.editorChanges.length > 0 && !scope.files.split("\n").includes("package-lock.json")) ||
       scope.files.length > 32_768 ||

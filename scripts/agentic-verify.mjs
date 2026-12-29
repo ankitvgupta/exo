@@ -496,6 +496,10 @@ async function main() {
       DIFF_SUMMARY: diff.shortstat,
       DIFF_PATCH: diff.patch,
       CHANGED_FILES: diff.files,
+      ATTACHED_SONNET_CHANGE:
+        ATTACH && diff.sonnetChange
+          ? `${diff.sonnetChange.from} -> ${diff.sonnetChange.to}`
+          : "(none)",
       EDITOR_LOCK_CHANGES:
         diff.editorChanges
           .map(({ name, from, to }) => `${name}: ${from ?? "(absent)"} -> ${to ?? "(absent)"}`)
@@ -699,6 +703,7 @@ async function main() {
       mode: MODE,
       sha,
       verdict: parsed?.verdict ?? "inconclusive",
+      ...(MODE === "verify-diff" ? { category: parsed.category } : {}),
       summary: parsed?.summary ?? finalText.slice(0, 1000),
       anomalies: parsed?.anomalies ?? [],
       actions: toolCalls.length,

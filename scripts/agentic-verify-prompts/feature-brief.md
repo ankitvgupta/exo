@@ -16,8 +16,10 @@ The app is running in **`{{DATA_MODE}}`** mode on
   touches behavioral code. If you find yourself thinking *"I can't
   test X in this environment"* in real mode, that is a real bug — not
   a permission to give a pass verdict. Drive the actual flow.
-- **`demo`** — `EXO_DEMO_MODE=true`, hermetic fixtures, no real Gmail
-  or LLM. The router only routes here for diffs that are provably
+- **`demo`** — `EXO_DEMO_MODE=true`, synthetic fixtures, no real Gmail.
+  Treat LLM actions as simulated unless the attached role explicitly
+  provisions the one live synthetic analysis described below.
+  The router only routes here automatically for diffs that are provably
   non-behavioral (docs/tests/scripts/config only). If you're in demo
   mode but the diff touches behavior the demo fixtures can't exercise,
   the verdict is `inconclusive` ("environment can't reach this") —
@@ -48,6 +50,9 @@ Compose editor dependencies — resolved changes from the base and head lockfile
 When this list is nonempty, exercise Compose as one surface affected by these editor libraries; keep the other changes in scope. Open a new unsent draft and verify that the empty, visible editable body is distinct from To and Subject. Focus that body; identify its computed role and name in a verbose accessibility snapshot. Type an invented marker, observe it in the body, delete a character and verify the changed text. Do not send, relabel controls, or simulate editing by changing the DOM.
 
 Report editing failures or an exposed `textbox` without a computed accessible name (the existing `aria-input-field-name` criterion). Report a generic unnamed editable node as such: that rule does not require a generic node to have a textbox name. This does not establish full accessibility or a regression from base. If the body cannot be identified in the tree, name the missing evidence; do not infer a name from the placeholder or typed text. A Compose observation does not verify backend/provider, Gmail, or CI changes.
+
+Sonnet tier ID change in this attached demo (from the base/head `MODEL_TIER_IDS`): **{{ATTACHED_SONNET_CHANGE}}**.
+If this shows a change, test the affected analysis flow in the disposable one-message synthetic inbox. Do not enable providers, enter credentials, send mail, or change other settings. Note the initial Settings → Analytics → Recent Calls. In Prompts replace **only Analysis Prompt** with exactly `For this invented receipt, classify it as OTHER unless a reply is requested.` and save once. Observe the fresh Recent Calls after its 30-second cache expires: was there a new successful `email-analyzer` row with positive input/output tokens and the new model ID rather than the old one? The tier label and save confirmation do not establish this. Report the actual result, including any separate failed background task. This reads the app's requested model and local result, not the provider invoice or proof of price-table selection. Only a separately provisioned live analyzer can establish live routing; if unavailable, do not retry, substitute a mock, or claim that verification. Keep other affected paths and the highest-applicable-rigor rule in scope.
 
 ## Hard rules
 
@@ -93,11 +98,11 @@ Report editing failures or an exposed `textbox` without a computed accessible na
 2. Take an initial `mcp__chrome-devtools__take_snapshot` to see the
    starting state.
 
-### Step 2 — Classify the change (REQUIRED — emit in `summary`)
+### Step 2 — Classify the change (REQUIRED — emit in `category`)
 
 Before designing any test flow, read the patch and explicitly classify
-the change into ONE of these categories. State your classification at
-the start of your `summary` field. Each category has a non-negotiable
+the change into ONE of these categories. Put its single uppercase letter
+in the `category` field. Each category has a non-negotiable
 minimum verification:
 
 - **A. New runtime/backend/provider/integration** — a new way the app
@@ -247,7 +252,7 @@ End your turn with a JSON object on a SINGLE LINE (no markdown,
 no prose around it):
 
 ```json
-{"verdict":"pass|fail|inconclusive","summary":"category=A|B|C|D|E|F. one paragraph naming the exact behavior tested, the action taken, and the concrete evidence observed.","anomalies":[{"type":"console_error|stuck_state|layout|navigation|silent_noop|other","description":"...","screenshot_idx":3}],"actions_taken":12}
+{"verdict":"pass|fail|inconclusive","category":"A|B|C|D|E|F","summary":"One paragraph naming the exact behavior tested, the action taken, and the concrete evidence observed.","anomalies":[{"type":"console_error|stuck_state|layout|navigation|silent_noop|other","description":"...","screenshot_idx":3}],"actions_taken":12}
 ```
 
 - `verdict: "pass"` — the diff-affected code path was exercised
@@ -258,9 +263,6 @@ no prose around it):
 - `verdict: "inconclusive"` — couldn't reach the flow (e.g. demo mode
   doesn't expose the surface, budget ran out, environment broken).
   Use this rather than overclaiming `pass`.
-
-The `summary` MUST begin with `category=<letter>.` so reviewers can
-see at a glance whether the right level of rigor was applied.
 
 Be honest. False positives are noisy; false negatives miss bugs. If
 you're unsure, mark `inconclusive` and say why.

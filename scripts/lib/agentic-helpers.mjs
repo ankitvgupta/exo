@@ -57,11 +57,14 @@ export function terminalVerification(result, observedUi, budget) {
     throw new Error("Agentic verification did not complete a successful SDK turn within budget");
   }
   const parsed = extractFinalJson(result.result, true);
+  if (parsed && !["A", "B", "C", "D", "E", "F"].includes(parsed.category)) {
+    throw new Error("Invalid terminal category: expected one uppercase letter A-F");
+  }
   if (
     !parsed ||
     !["pass", "fail", "inconclusive"].includes(parsed.verdict) ||
     typeof parsed.summary !== "string" ||
-    !/^category=[A-F]\.\s+\S/.test(parsed.summary) ||
+    !parsed.summary.trim() ||
     !Array.isArray(parsed.anomalies) ||
     !parsed.anomalies.every(
       (a) =>
@@ -157,6 +160,7 @@ export function renderReportMd(report) {
   lines.push("");
   lines.push(`- **SHA**: \`${report.sha}\``);
   lines.push(`- **Verdict**: ${report.verdict}`);
+  if (report.category) lines.push(`- **Category**: ${report.category}`);
   lines.push(`- **Anomalies**: ${report.anomalies.length}`);
   lines.push(`- **Actions**: ${report.actions} (${report.tool_calls_summary ?? "—"})`);
   if (report.cost_usd !== null && report.cost_usd !== undefined) {

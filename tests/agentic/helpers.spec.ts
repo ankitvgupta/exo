@@ -21,6 +21,7 @@ import {
 import {
   attachedVerification,
   editorLockChanges,
+  sonnetTierChange,
   readAttachedDiffScope,
   // @ts-expect-error — .mjs without type declarations.
 } from "../../scripts/lib/agentic-scope.mjs";
@@ -29,7 +30,10 @@ import { Readable } from "node:stream";
 test("only a changed resolved Compose editor version adds bounded UI context", async () => {
   const lock = (core: string, pm: string, unrelated: string) => ({
     packages: {
-      "node_modules/@tiptap/core": { version: core, resolved: "not model input" },
+      "node_modules/@tiptap/core": {
+        version: core,
+        resolved: "not model input",
+      },
       "node_modules/@tiptap/pm": { version: pm },
       "node_modules/other": { version: unrelated },
     },
@@ -45,11 +49,33 @@ test("only a changed resolved Compose editor version adds bounded UI context", a
     patch: "diff --git a/package-lock.json b/package-lock.json",
     shortstat: "1 file changed",
     editorChanges: changes,
+    sonnetChange: null,
   };
   const read = (data: unknown) => readAttachedDiffScope(Readable.from([JSON.stringify(data)]));
   expect(await read(scope)).toEqual(scope);
+  const tierSource = (id: string) =>
+    `export const MODEL_TIER_IDS: Record<ModelTier, string> = {\n  sonnet: "${id}",\n};`;
+  const oldId = "claude-sonnet-1",
+    newId = "claude-sonnet-2";
+  const tier = sonnetTierChange(tierSource(oldId), tierSource(newId));
+  expect(tier).toEqual({ from: oldId, to: newId });
+  expect(sonnetTierChange(tierSource(oldId), tierSource(oldId) + "\n// unrelated")).toBeNull();
+  expect(sonnetTierChange(tierSource(oldId), tierSource("unverified text"))).toBeNull();
+  await expect(read({ ...scope, sonnetChange: tier })).rejects.toThrow();
+  const withTier = {
+    ...scope,
+    files: scope.files + "\nsrc/shared/types.ts",
+    sonnetChange: tier,
+  };
+  expect(await read(withTier)).toEqual(withTier);
   await expect(
-    read({ ...scope, editorChanges: [{ ...changes[0], to: "untrusted text" }] }),
+    read({ ...withTier, sonnetChange: { from: oldId, to: "unverified text" } }),
+  ).rejects.toThrow();
+  await expect(
+    read({
+      ...scope,
+      editorChanges: [{ ...changes[0], to: "untrusted text" }],
+    }),
   ).rejects.toThrow();
   await expect(
     read({ ...scope, editorChanges: [{ ...changes[0], name: "other" }] }),
@@ -65,7 +91,8 @@ test("a verification pass needs a complete terminal result and an actual UI obse
     total_cost_usd: 0.01,
     result: JSON.stringify({
       verdict: "pass",
-      summary: "category=B. Observed the invented row.",
+      category: "B",
+      summary: "Observed the invented row.",
       anomalies: [],
     }),
   };
@@ -83,6 +110,39 @@ test("a verification pass needs a complete terminal result and an actual UI obse
     { total_cost_usd: 0 },
   ]) {
     expect(() => terminalVerification({ ...result, ...change }, true, 1.5)).toThrow();
+  }
+});
+
+test("category is an enum field, not a punctuation convention or a verdict override", () => {
+  const validate = (body: object) =>
+    terminalVerification(
+      {
+        subtype: "success",
+        is_error: false,
+        stop_reason: "end_turn",
+        num_turns: 2,
+        total_cost_usd: 0.01,
+        result: JSON.stringify(body),
+      },
+      true,
+      1.5,
+    );
+  for (const verdict of ["fail", "inconclusive"]) {
+    const body = {
+      verdict,
+      category: "F",
+      summary: "The invented control was unavailable.",
+      anomalies: [],
+    };
+    expect(validate(body)).toEqual(body);
+  }
+  const proseOnly = {
+    verdict: "inconclusive",
+    summary: "category=F. Invented example.",
+    anomalies: [],
+  };
+  for (const body of [proseOnly, { ...proseOnly, category: "unknown" }]) {
+    expect(() => validate(body)).toThrow(/^Invalid terminal category:/);
   }
 });
 
