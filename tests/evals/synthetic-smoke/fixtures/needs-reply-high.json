@@ -1,0 +1,17 @@
+{
+  "id": "needs-reply-high-001",
+  "description": "Invented analyzer case 3",
+  "email": {
+    "id": "synth-3",
+    "threadId": "synth-thread-3",
+    "from": "writer3@fixture.invalid",
+    "to": "recipient@fixture.invalid",
+    "subject": "Decision before the shipment",
+    "body": "I need your approval by noon to release the sample order. May I proceed?",
+    "date": "2030-01-03T10:00:00Z",
+    "snippet": "I need your approval by noon to release the s"
+  },
+  "expected": {
+    "needs_reply": true
+  }
+}
