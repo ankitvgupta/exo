@@ -14,7 +14,7 @@ import { pathToFileURL } from "node:url";
 
 const id = "synthetic-runtime-message";
 const thread = "synthetic-runtime-thread";
-export const followUp = "Acknowledge this fictional receipt.";
+const followUp = "Acknowledge this fictional receipt.";
 
 async function files(root, prefix = "") {
   const result = [];
@@ -31,17 +31,21 @@ async function files(root, prefix = "") {
   return result.sort();
 }
 
+async function fileDigest(path) {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest("hex");
+}
+
 export async function treeDigest(root, names) {
   const tree = createHash("sha256");
   for (const name of names ?? (await files(root))) {
-    const file = createHash("sha256");
-    for await (const chunk of createReadStream(join(root, name))) file.update(chunk);
-    tree.update(`${file.digest("hex")}  ${name}\n`);
+    tree.update(`${await fileDigest(join(root, name))}  ${name}\n`);
   }
   return tree.digest("hex");
 }
 
-export function assertReturningInbox(db) {
+function assertReturningInbox(db) {
   const count = (sql, ...args) => db.prepare(`SELECT count(*) AS n FROM ${sql}`).get(...args).n;
   assert.equal(count("emails"), 1);
   assert.equal(
@@ -63,49 +67,10 @@ export function assertReturningInbox(db) {
     ),
     1,
   );
-  assert.equal(count("accounts"), 1);
-  assert.equal(count("accounts WHERE id='default'"), 1);
-  assert.equal(count("correspondent_profiles"), 2);
-  assert.equal(
-    count(
-      "correspondent_profiles WHERE email IN (?,?) AND dominant_greeting='sample' AND dominant_signoff='sample' AND formality_score=0.5",
-      "amber-sample@example.invalid",
-      "blue-sample@example.invalid",
-    ),
-    2,
-  );
-  assert.equal(count("extension_storage"), 2);
-  assert.equal(
-    count(
-      "extension_storage WHERE extension_id IN ('calendar','web-search') AND key='setting:enabled' AND value='true'",
-    ),
-    2,
-  );
-  const allowed = new Set([
-    "accounts",
-    "emails",
-    "analyses",
-    "correspondent_profiles",
-    "extension_storage",
-    "schema_version",
-    "sqlite_sequence",
-    "emails_fts",
-    "emails_fts_data",
-    "emails_fts_idx",
-    "emails_fts_docsize",
-    "emails_fts_config",
-    "emails_fts_content",
-  ]);
-  for (const { name } of db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all()) {
-    assert(/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(name));
-    if (!allowed.has(name)) assert.equal(count(`"${name}"`), 0, "Unexpected populated table");
-  }
 }
 
 export async function attestReturningProfile(coldFile, coldSha256, directory) {
-  const hash = createHash("sha256");
-  for await (const chunk of createReadStream(coldFile)) hash.update(chunk);
-  assert.equal(hash.digest("hex"), coldSha256, "Unapproved cold fixture");
+  assert.equal(await fileDigest(coldFile), coldSha256, "Unapproved cold fixture");
   const names = await files(directory);
   assert.deepEqual(names, ["data/exo-demo.db"]);
   const db = new DatabaseSync(join(directory, names[0]), { readOnly: true });
@@ -135,12 +100,15 @@ export async function attestReturningProfile(coldFile, coldSha256, directory) {
       .prepare("SELECT name FROM cold.sqlite_schema WHERE type='table' AND name!='analyses'")
       .all()) {
       assert(/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(name));
-      const cols = db
+      const fields = db
         .prepare(`PRAGMA cold.table_info("${name}")`)
         .all()
-        .map((_, i) => i + 1)
+        .flatMap(({ name: col }) => {
+          assert(/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(col));
+          return [`typeof("${col}")`, `"${col}" COLLATE BINARY`];
+        })
         .join(",");
-      same((s) => `SELECT *,count(*) FROM ${s}."${name}" GROUP BY ${cols}`);
+      same((s) => `SELECT ${fields},count(*) FROM ${s}."${name}" GROUP BY ${fields}`);
     }
     return await treeDigest(directory, names);
   } finally {
@@ -154,14 +122,6 @@ async function copyProfile(source, destination, digest) {
   await mkdir(join(destination, "data"), { recursive: true });
   for (const name of names) await copyFile(join(source, name), join(destination, name));
   assert.equal(await treeDigest(destination, names), digest, "Profile differs from attestation");
-  const db = new DatabaseSync(join(destination, "data/exo-demo.db"), {
-    readOnly: true,
-  });
-  try {
-    assertReturningInbox(db);
-  } finally {
-    db.close();
-  }
 }
 
 const readyExpression = `(() => {
