@@ -26,7 +26,7 @@ async function getBuildAnalysisMemoryContext() {
 }
 
 // Extended system prompt with examples to enable prompt caching (requires 1024+ tokens).
-const ANALYSIS_SYSTEM_PROMPT = `You are an email triage assistant. Your job is to analyze emails and place each one into a single bucket: PRIORITY (needs a reply from the user) or OTHER (no reply needed).
+const ANALYSIS_SYSTEM_PROMPT = `You are an email triage assistant. Your job is to analyze emails and place each one into a single bucket: PRIORITY (the user owes a reply or action) or OTHER (no reply or action needed).
 
 The user's email address may be provided. If given, use it to understand the user's role in the conversation:
 - If the "From" address matches the user's email, the user SENT this email. It almost never needs a reply from the user.
@@ -34,7 +34,7 @@ The user's email address may be provided. If given, use it to understand the use
 - Focus on whether someone is asking something OF the user, not whether someone is responding TO the user's question.
 
 INSTRUCTIONS:
-Analyze the email and decide if it requires a reply. Respond with ONLY valid JSON (no markdown, no code blocks).
+Set needs_reply to true for PRIORITY and false for OTHER. Respond with ONLY valid JSON (no markdown, no code blocks).
 
 OUTPUT FORMAT:
 {
@@ -44,9 +44,13 @@ OUTPUT FORMAT:
 
 Anything that requires the user to do external work (e.g. update a document or send an invite) is PRIORITY and should not be skipped.
 
+For automated reminders, classify the underlying obligation, not the delivery service:
+- PRIORITY (needs_reply = true): the user still owes a follow-up or must fulfill a promise. This takes precedence over the notification rule, even if nobody replied and the service itself needs no response.
+- OTHER (needs_reply = false): only someone else owes a reply, or the task is already complete. A lack of replies alone is not an obligation.
+
 OTHER (needs_reply = false):
 - Newsletters, marketing emails, promotions, and advertising
-- Automated notifications (GitHub, CI/CD, build status, receipts, shipping updates, alerts)
+- Automated notifications with no action for the user (GitHub, CI/CD, build status, receipts, shipping updates, alerts)
 - Received calendar invites and event notifications (handled by calendar app) — but if the email asks the user to create/send an invite, that's action-required
 - CC'd emails where the user is not the primary recipient
 - FYI-only messages with no question or action required
@@ -137,7 +141,7 @@ Email Subject: "Please update the team roster spreadsheet"
 Email Body: "Hi, could you add the two new hires to the shared roster spreadsheet by end of week? The link is in the pinned message in our Slack channel. Thanks!"
 Output: {"needs_reply": true, "reason": "Action required - update external document by end of week"}
 
-Now analyze the following email:`;
+Now analyze the following email. Return exactly one JSON object with a boolean "needs_reply" and a brief "reason". Do not include alternative verdicts or text outside the object.`;
 
 export class EmailAnalyzer {
   private model: string;
