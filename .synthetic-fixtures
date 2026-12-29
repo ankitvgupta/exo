@@ -6,5 +6,5 @@
 50742ed894431c3d46a88e79206a290994aae3ca tests/evals/synthetic-smoke/fixtures/no-reply-notification.json
 866f388c23a574e2c177b6a6e59c59ea38903efe tests/evals/synthetic-smoke/fixtures/reminder-service.json
 90655820445681e5fd536fc3c6f5b3a08c6d418a tests/evals/synthetic-smoke/fixtures/scheduling-email.json
-96cd2efe7664062b922c90de6e51889b5c4a4b9d tests/evals/synthetic-smoke/teaching.txt
+9154453cf060c969357537fa2407734235b262bc tests/evals/synthetic-smoke/teaching.txt
 e5339b177184647e9bf6df5425fd673fb69fc4c6 tests/fixtures/agentic-demo-inbox.ts.in
