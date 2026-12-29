@@ -19,6 +19,8 @@ import type {
 import type { LlmProvider } from "../../shared/types";
 import { createLogger } from "./logger";
 import { randomUUID } from "crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { setTimeout as sleep } from "node:timers/promises";
 
 const log = createLogger("llm");
 
@@ -369,8 +371,10 @@ export function recordStreamingCall(
   );
 }
 
-function asyncSleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+const requestScope = new AsyncLocalStorage<AbortSignal>();
+
+export function withLlmCancellation<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
+  return requestScope.run(signal, run);
 }
 
 function getRetryCategory(error: unknown): string | null {
@@ -611,6 +615,8 @@ export async function createMessage(
   options: CreateOptions,
 ): Promise<Message> {
   const { caller, emailId, accountId, timeoutMs, provider, think } = options;
+  const cancellation = requestScope.getStore();
+  cancellation?.throwIfAborted();
   const isOllama = provider === "ollama-cloud";
   const model = params.model;
   const startTime = Date.now();
@@ -632,12 +638,12 @@ export async function createMessage(
     totalAttempts = attempt + 1;
 
     // Per-attempt timeout so retries get fresh abort controllers
-    let abortController: AbortController | undefined;
-    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-    if (timeoutMs) {
-      abortController = new AbortController();
-      timeoutHandle = setTimeout(() => abortController!.abort(), timeoutMs);
-    }
+    const timeout = timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined;
+    const signal =
+      cancellation && timeout
+        ? AbortSignal.any([cancellation, timeout])
+        : (cancellation ?? timeout);
+    signal?.throwIfAborted();
 
     try {
       let response: Message;
@@ -646,16 +652,12 @@ export async function createMessage(
         // test mock (set via _setOllamaClientForTesting) intercept via the
         // injected messages.create shim, for backwards-compat with existing tests.
         if (_ollamaClient) {
-          response = await _ollamaClient.messages.create(effectiveParams, {
-            signal: abortController?.signal,
-          });
+          response = await _ollamaClient.messages.create(effectiveParams, { signal });
         } else {
-          response = await callOllamaNative(effectiveParams, think, abortController?.signal);
+          response = await callOllamaNative(effectiveParams, think, signal);
         }
       } else {
-        response = await client!.messages.create(effectiveParams, {
-          signal: abortController?.signal,
-        });
+        response = await client!.messages.create(effectiveParams, { signal });
       }
 
       // Success — record and return
@@ -686,6 +688,7 @@ export async function createMessage(
 
       return response;
     } catch (error) {
+      cancellation?.throwIfAborted();
       lastError = error;
       const category = getRetryCategory(error);
 
@@ -718,9 +721,7 @@ export async function createMessage(
       );
 
       // Non-blocking sleep
-      await asyncSleep(delay);
-    } finally {
-      if (timeoutHandle) clearTimeout(timeoutHandle);
+      await sleep(delay, undefined, { signal: cancellation });
     }
   }
 

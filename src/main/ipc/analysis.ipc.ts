@@ -1,5 +1,7 @@
 import { ipcMain, BrowserWindow } from "electron";
 import { analyzeInboxEmail } from "../services/analyze-inbox-email";
+import { withLlmCancellation } from "../services/llm-service";
+import { InvalidLocalDecision, localOllamaRuntime } from "../services/local-ollama-runtime";
 import { getEmail, saveAnalysis, getInboxEmails } from "../db";
 import { getConfig } from "./settings.ipc";
 import type { IpcResponse, DashboardEmail } from "../../shared/types";
@@ -21,10 +23,13 @@ const useFakeData = isTestMode || isDemoMode;
 const learningQueues = new Map<string, Promise<void>>();
 
 function enqueueLearn(accountId: string, fn: () => Promise<unknown>): void {
+  const signal = localOllamaRuntime.signal;
   const prev = learningQueues.get(accountId) ?? Promise.resolve();
   const next: Promise<void> = prev.then(async () => {
-    if (getConfig().localAnalysisModel !== undefined) return;
-    await fn().catch((err) => log.error({ err: err }, "[Analysis] Learning failed"));
+    if (signal.aborted || getConfig().localAnalysisModel !== undefined) return;
+    await withLlmCancellation(signal, fn).catch((err) => {
+      if (!signal.aborted) log.error({ err }, "[Analysis] Learning failed");
+    });
   });
   learningQueues.set(accountId, next);
   // Clean up completed promises to prevent memory leak
@@ -119,10 +124,10 @@ export function registerAnalysisIpc(): void {
 
       try {
         const localModel = getConfig().localAnalysisModel;
+        const signal = localOllamaRuntime.signal;
+        let invalid: InvalidLocalDecision | undefined;
         for (const emailId of emailIds) {
-          if (getConfig().localAnalysisModel !== localModel) {
-            throw new Error("Analysis provider changed. Restart batch analysis.");
-          }
+          signal.throwIfAborted();
           const email = getEmail(emailId);
           if (!email) continue;
 
@@ -134,11 +139,17 @@ export function registerAnalysisIpc(): void {
           try {
             await analyzeInboxEmail(email);
           } catch (analyzeError) {
+            signal.throwIfAborted();
+            if (analyzeError instanceof InvalidLocalDecision) {
+              invalid = analyzeError;
+              continue;
+            }
             if (localModel !== undefined) throw analyzeError;
             log.error({ err: analyzeError }, `Failed to analyze email ${emailId}`);
             // Continue with other emails
           }
         }
+        if (invalid) throw invalid;
 
         // Return only inbox emails to keep memory usage low
         return { success: true, data: getInboxEmails() };

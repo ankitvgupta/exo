@@ -10,6 +10,11 @@ import { findInstalledOllama } from "./installed-ollama-cli";
 import { requestOllama } from "./ollama-loopback";
 
 export class LocalDecisionUnavailable extends Error {}
+export class InvalidLocalDecision extends LocalDecisionUnavailable {
+  constructor() {
+    super("Ollama returned an invalid decision. No analysis was saved.");
+  }
+}
 
 const collision = "Port 11434 is not responding as Ollama. Check the local service and retry.";
 const version = z.object({ version: z.string().refine((v) => valid(v) !== null) });
@@ -68,7 +73,8 @@ function untilCancelled<T>(promise: Promise<T>, signal: AbortSignal): Promise<T>
 }
 
 export class LocalOllamaRuntime {
-  private pending?: { result: Promise<string>; cancel: AbortController };
+  private generation = new AbortController();
+  private pending?: Promise<string>;
   private owned?: ReturnType<typeof start>;
   private stopping?: Promise<void>;
   private quitting = false;
@@ -83,21 +89,24 @@ export class LocalOllamaRuntime {
     },
   ) {}
 
+  get signal(): AbortSignal {
+    return this.generation.signal;
+  }
+
   ensureReady(): Promise<string> {
     if (this.quitting) return Promise.reject(new LocalDecisionUnavailable("Exo is shutting down."));
-    if (this.pending) return this.pending.result;
-    const cancel = new AbortController();
-    const signal = AbortSignal.any([cancel.signal, AbortSignal.timeout(this.deps.timeoutMs)]);
-    const result = this.ready(signal).finally(() => {
-      if (this.pending?.cancel === cancel) this.pending = undefined;
+    if (this.pending) return this.pending;
+    const result = this.ready(this.signal).finally(() => {
+      if (this.pending === result) this.pending = undefined;
     });
-    this.pending = { result, cancel };
+    this.pending = result;
     return result;
   }
 
-  private async ready(signal: AbortSignal): Promise<string> {
+  private async ready(generation: AbortSignal): Promise<string> {
+    const signal = AbortSignal.any([generation, AbortSignal.timeout(this.deps.timeoutMs)]);
     const check = () => this.deps.probe(AbortSignal.any([signal, AbortSignal.timeout(2000)]));
-    let child: ReturnType<typeof start> | undefined;
+    let child = this.owned;
     try {
       if (this.stopping) await untilCancelled(this.stopping, signal);
       const running = await check();
@@ -131,6 +140,7 @@ export class LocalOllamaRuntime {
         await delay(this.deps.pollMs, undefined, { signal });
       }
     } catch (error) {
+      generation.throwIfAborted();
       if (child && this.owned === child) this.stopOwned();
       if (signal.aborted)
         throw new LocalDecisionUnavailable(
@@ -143,7 +153,7 @@ export class LocalOllamaRuntime {
     }
   }
 
-  private stopOwned(): void {
+  stopOwned(): void {
     const child = this.owned;
     if (!child) return;
     this.owned = undefined;
@@ -154,9 +164,14 @@ export class LocalOllamaRuntime {
     });
   }
 
-  stop(): void {
-    this.pending?.cancel.abort();
+  invalidate(): void {
+    this.generation.abort(new Error("Analysis cancelled: provider changed or shutting down."));
+    if (!this.quitting) this.generation = new AbortController();
     this.pending = undefined;
+  }
+
+  stop(): void {
+    this.invalidate();
     this.stopOwned();
   }
 

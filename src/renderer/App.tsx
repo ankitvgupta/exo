@@ -1,6 +1,7 @@
 import { useEffect, useState, useCallback, useRef, useMemo, memo } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useQuery } from "@tanstack/react-query";
+import { z } from "zod";
 import {
   useAppStore,
   useThreadedEmails,
@@ -1088,17 +1089,9 @@ export default function App() {
     // Listen for prompt changes — clear stale analysis/draft data from UI.
     // Batched via buffer to avoid N individual re-renders.
     window.api.settings.onPromptsChanged((data: unknown) => {
-      const {
-        analysisChanged,
-        draftChanged,
-        archiveReadyChanged: _archiveReadyChanged,
-        agentDrafterChanged,
-      } = data as {
-        analysisChanged: boolean;
-        draftChanged: boolean;
-        archiveReadyChanged: boolean;
-        agentDrafterChanged: boolean;
-      };
+      const { analysisChanged, draftsCleared } = z
+        .object({ analysisChanged: z.boolean(), draftsCleared: z.boolean() })
+        .parse(data);
       const emails = useAppStore.getState().emails;
       const batch: { emailId: string; changes: Partial<DashboardEmail> }[] = [];
       for (const email of emails) {
@@ -1106,7 +1099,7 @@ export default function App() {
         if (analysisChanged && email.analysis) {
           updates.analysis = undefined;
         }
-        if ((analysisChanged || draftChanged || agentDrafterChanged) && email.draft) {
+        if (draftsCleared && email.draft) {
           // Only clear AI-generated drafts, not user-edited ones
           if (email.draft.status === "pending") {
             updates.draft = undefined;

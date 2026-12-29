@@ -1,14 +1,14 @@
-import { _electron as electron, expect, test } from "@playwright/test";
+import { _electron as electron, expect, test, type TestInfo } from "@playwright/test";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { ConfigSchema, DEFAULT_MODEL_CONFIG } from "../../src/shared/types";
 import { closeApp } from "./launch-helpers";
 
-test("local triage is opt-in and leaves the configured cloud analysis intact", async ({}, testInfo) => {
+async function launchDemo(testInfo: TestInfo) {
   const dataDir = testInfo.outputPath("user-data");
   await mkdir(dataDir, { recursive: true });
-  const app = await electron.launch({
+  return electron.launch({
     args: [path.resolve("out/main/index.js")],
     env: {
       ...process.env,
@@ -19,7 +19,10 @@ test("local triage is opt-in and leaves the configured cloud analysis intact", a
       EXO_DISABLE_PREFETCH: "true",
     },
   });
+}
 
+test("local triage is opt-in and leaves the configured cloud analysis intact", async ({}, testInfo) => {
+  const app = await launchDemo(testInfo);
   try {
     const page = await app.firstWindow();
     const settings = page.locator("button[title='Settings']");
@@ -71,6 +74,51 @@ test("local triage is opt-in and leaves the configured cloud analysis intact", a
     await save.click();
     await expect.poll(async () => (await read()).localAnalysisModel).toBeUndefined();
     expect(await read()).toMatchObject(custom);
+  } finally {
+    await closeApp(app);
+  }
+});
+
+test("local setup keeps automatic drafts off until explicitly enabled", async ({}, testInfo) => {
+  const app = await launchDemo(testInfo);
+  try {
+    const page = await app.firstWindow();
+    const settings = page.locator("button[title='Settings']");
+    const automatic = page.getByLabel("Automatically draft replies to Priority emails");
+    const save = page.getByRole("button", { name: /^(Save Changes|Saved)$/ });
+    const read = async () => {
+      const response = await page.evaluate(() => window.api.settings.get());
+      return z.object({ success: z.literal(true), data: ConfigSchema }).parse(response).data;
+    };
+    await settings.waitFor();
+    await page.evaluate(() =>
+      window.api.settings.set({ localAnalysisModel: "d1:2b", autoDraft: { enabled: false } }),
+    );
+    await settings.click();
+    await expect(page.getByLabel("Provider for Email Analysis")).toHaveValue("d1:2b");
+    await expect(automatic).not.toBeChecked();
+    await expect(automatic).toBeDisabled();
+    await page.getByRole("button", { name: "Prompts", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Rerun All Drafts" })).toBeDisabled();
+    expect(await page.evaluate(() => window.api.drafts.rerunAllAgents())).toMatchObject({
+      success: false,
+      error: expect.stringContaining("Enable automatic drafts"),
+    });
+    expect(
+      await page.evaluate(() => window.api.settings.setPrompts({ draftPrompt: "Keep it brief." })),
+    ).toMatchObject({ success: true, data: { draftChanged: false } });
+    expect((await read()).draftPrompt).toBe("Keep it brief.");
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => window.api.settings.set({ anthropicApiKey: "demo-only" }));
+    await settings.click();
+    await expect(automatic).toBeEnabled();
+    await expect(automatic).not.toBeChecked();
+    await automatic.check();
+    expect((await read()).autoDraft?.enabled).toBe(false);
+    await save.click();
+    await expect
+      .poll(read)
+      .toMatchObject({ localAnalysisModel: "d1:2b", autoDraft: { enabled: true } });
   } finally {
     await closeApp(app);
   }

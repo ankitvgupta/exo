@@ -426,11 +426,10 @@ export function registerSettingsIpc(): void {
         };
       }
       getStore().set("config", newConfig);
-      if (
-        currentConfig.localAnalysisModel !== undefined &&
-        newConfig.localAnalysisModel === undefined
-      ) {
-        localOllamaRuntime.stop();
+      if (currentConfig.localAnalysisModel !== newConfig.localAnalysisModel) {
+        if (newConfig.localAnalysisModel === undefined) localOllamaRuntime.stop();
+        else localOllamaRuntime.invalidate();
+        prefetchService.analysisProviderChanged();
       }
 
       // If githubToken changed, propagate to auto-updater immediately
@@ -749,9 +748,12 @@ export function registerSettingsIpc(): void {
         // Detect which prompts actually changed
         const analysisChanged =
           currentConfig.localAnalysisModel === undefined && newAnalysis !== currentAnalysis;
-        const draftChanged = newDraft !== currentDraft;
+        const autoDraftEnabled = currentConfig.autoDraft?.enabled !== false;
+        const draftChanged = autoDraftEnabled && newDraft !== currentDraft;
         const archiveReadyChanged = newArchiveReady !== currentArchiveReady;
-        const agentDrafterChanged = newAgentDrafter !== currentAgentDrafter;
+        const agentDrafterChanged = autoDraftEnabled && newAgentDrafter !== currentAgentDrafter;
+        const draftsCleared =
+          (autoDraftEnabled && analysisChanged) || draftChanged || agentDrafterChanged;
 
         // Store clean prompts (without format suffixes — those are appended at runtime)
         if (analysisPrompt !== undefined) updates.analysisPrompt = newAnalysis;
@@ -768,36 +770,22 @@ export function registerSettingsIpc(): void {
 
         // Cancel running agent drafts FIRST so in-flight saveDraft messages
         // don't overwrite the cleared state below
-        if (analysisChanged || draftChanged || agentDrafterChanged) {
+        if (draftsCleared) {
           agentCoordinator.cancelByPrefix("auto-draft-");
+          const { draftsCleared: cleared, tracesCleared } = clearInboxPendingDraftsAndTraces();
+          log.info(
+            `[Settings] Prompt changed — cleared ${cleared} pending drafts, ${tracesCleared} agent traces`,
+          );
         }
 
         // Clear stale data for changed prompts (inbox only — archived emails don't need re-processing)
         if (analysisChanged) {
           const cleared = clearInboxAnalyses();
           log.info(`[Settings] Analysis prompt changed — cleared ${cleared} inbox analyses`);
-          // Drafts depend on analysis context, so clear them too (with their agent traces)
-          const { draftsCleared: clearedDrafts, tracesCleared: clearedTraces } =
-            clearInboxPendingDraftsAndTraces();
-          log.info(
-            `[Settings] Also cleared ${clearedDrafts} pending drafts, ${clearedTraces} agent traces (depend on analysis)`,
-          );
-          // Archive-ready depends on analysis too
-          const clearedArchive = clearInboxArchiveReady();
-          log.info(`[Settings] Also cleared ${clearedArchive} inbox archive-ready results`);
-        } else {
-          if (draftChanged || agentDrafterChanged) {
-            const { draftsCleared: cleared, tracesCleared } = clearInboxPendingDraftsAndTraces();
-            log.info(
-              `[Settings] ${agentDrafterChanged ? "Agent drafter" : "Draft"} prompt changed — cleared ${cleared} pending drafts, ${tracesCleared} agent traces`,
-            );
-          }
-          if (archiveReadyChanged) {
-            const cleared = clearInboxArchiveReady();
-            log.info(
-              `[Settings] Archive-ready prompt changed — cleared ${cleared} inbox archive-ready results`,
-            );
-          }
+        }
+        if (analysisChanged || archiveReadyChanged) {
+          const cleared = clearInboxArchiveReady();
+          log.info(`[Settings] Prompt changed — cleared ${cleared} inbox archive-ready results`);
         }
 
         // Reset service instances to pick up new prompts
@@ -816,6 +804,7 @@ export function registerSettingsIpc(): void {
           for (const win of BrowserWindow.getAllWindows()) {
             win.webContents.send("prompts:changed", {
               analysisChanged,
+              draftsCleared,
               draftChanged,
               archiveReadyChanged,
               agentDrafterChanged,

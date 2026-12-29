@@ -1,5 +1,9 @@
 import { expect, test } from "@playwright/test";
 import { LocalDecisionAnalyzer } from "../../src/main/services/local-decision-analyzer";
+import {
+  InvalidLocalDecision,
+  localOllamaRuntime,
+} from "../../src/main/services/local-ollama-runtime";
 import type { Email } from "../../src/shared/types";
 
 const email: Email = {
@@ -76,6 +80,45 @@ test("accepts the pinned d1 multimodal model and returns Other without a fabrica
   expect(await analyzer.analyze(email)).toEqual({ needs_reply: false, reason: "" });
 });
 
+test("large inline images do not consume the text budget", async () => {
+  const analyzer = new LocalDecisionAnalyzer("tev1:latest", async (_path, _signal, payload) => {
+    if (!payload) return tags;
+    expect(payload.state).toContain("Visible after image");
+    expect(payload.state).not.toMatch(/data:image|<img|beyond-budget/i);
+    return { answers: { triage: answer } };
+  });
+  await analyzer.analyze({
+    ...email,
+    body: `<IMG src="data:image/png;base64,${"A".repeat(20_000)}">Visible after image${"x".repeat(5000)}beyond-budget`,
+  });
+});
+
+test("a provider switch during tag validation prevents a late decision request", async () => {
+  const paths: string[] = [];
+  let tagsSignal: AbortSignal | undefined;
+  const analyzer = new LocalDecisionAnalyzer("tev1:latest", async (path, signal) => {
+    paths.push(path);
+    tagsSignal = signal;
+    localOllamaRuntime.stop();
+    return tags;
+  });
+  await expect(analyzer.analyze(email)).rejects.toThrow(/cancelled/);
+  expect(tagsSignal?.aborted).toBe(true);
+  expect(paths).toEqual(["/api/tags"]);
+});
+
+test("a model switch cancels in-flight inference and discards the stale result", async () => {
+  let inferenceSignal: AbortSignal | undefined;
+  const analyzer = new LocalDecisionAnalyzer("tev1:latest", async (path, signal) => {
+    if (path === "/api/tags") return tags;
+    inferenceSignal = signal;
+    localOllamaRuntime.invalidate();
+    return { answers: { triage: answer } };
+  });
+  await expect(analyzer.analyze(email)).rejects.toThrow(/cancelled/);
+  expect(inferenceSignal?.aborted).toBe(true);
+});
+
 test("unknown, unpinned or non-decision installations never receive email", async () => {
   for (const models of [
     [],
@@ -106,7 +149,9 @@ test("rejects malformed, misnamed or inconsistent native results instead of trea
     const analyzer = new LocalDecisionAnalyzer("tev1:latest", async (path) =>
       path === "/api/tags" ? tags : response,
     );
-    await expect(analyzer.analyze(email)).rejects.toThrow(/invalid decision/);
+    const result = analyzer.analyze(email);
+    await expect(result).rejects.toThrow(/invalid decision/);
+    await expect(result).rejects.toBeInstanceOf(InvalidLocalDecision);
   }
 });
 
@@ -121,4 +166,19 @@ test("transport errors are sanitized with no retry or fallback", async () => {
     /^Local analysis unavailable\. Check that Ollama is running with native decision support\.$/,
   );
   expect(paths).toEqual(["/api/tags", "/v1/systemone"]);
+});
+
+test("only invalid decision JSON is a message-level error, not invalid model metadata", async () => {
+  for (const failure of ["/api/tags", "/v1/systemone"]) {
+    const analyzer = new LocalDecisionAnalyzer("tev1:latest", async (path) => {
+      if (path === failure) throw new SyntaxError("Malformed JSON");
+      return tags;
+    });
+    const result = analyzer.analyze(email);
+    if (failure === "/v1/systemone") {
+      await expect(result).rejects.toBeInstanceOf(InvalidLocalDecision);
+    } else {
+      await expect(result).rejects.not.toBeInstanceOf(InvalidLocalDecision);
+    }
+  }
 });

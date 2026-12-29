@@ -3,7 +3,11 @@ import { z } from "zod";
 import { UNTRUSTED_DATA_INSTRUCTION, wrapUntrustedEmail } from "../../shared/prompt-safety";
 import type { AnalysisResult, Email } from "../../shared/types";
 import { stripQuotedContent } from "./strip-quoted-content";
-import { LocalDecisionUnavailable, localOllamaRuntime } from "./local-ollama-runtime";
+import {
+  InvalidLocalDecision,
+  LocalDecisionUnavailable,
+  localOllamaRuntime,
+} from "./local-ollama-runtime";
 import { requestOllama } from "./ollama-loopback";
 
 const manifests = {
@@ -36,9 +40,10 @@ function installedOllama(model: Model): Transport {
   return async (path, signal, payload) => {
     if (path === "/api/tags") {
       const running = await localOllamaRuntime.ensureReady();
+      signal.throwIfAborted();
       const minimum = model === "d1:2b" ? "0.40.12" : "0.40.4";
       if (lt(running, minimum)) {
-        localOllamaRuntime.stop();
+        localOllamaRuntime.stopOwned();
         throw new LocalDecisionUnavailable(
           `Ollama ${minimum} or later is required for ${model}. Update Ollama and retry.`,
         );
@@ -83,7 +88,8 @@ function state(email: Email, userEmail?: string): string {
     `Date: ${email.date.slice(0, 128)}`,
     `Subject: ${email.subject.slice(0, 512)}`,
   ];
-  const body = stripQuotedContent(email.body.slice(0, 16000)).slice(0, 4000);
+  const withoutImages = email.body.replace(/<img\b[^<>]*>/gi, "");
+  const body = stripQuotedContent(withoutImages.slice(0, 16_000)).slice(0, 4000);
   return [
     ...(userEmail ? [`Mailbox owner: ${userEmail.slice(0, 320)}`] : []),
     UNTRUSTED_DATA_INSTRUCTION,
@@ -98,12 +104,20 @@ export class LocalDecisionAnalyzer {
   ) {}
 
   async analyze(email: Email, userEmail?: string, _accountId?: string): Promise<AnalysisResult> {
-    const signal = AbortSignal.timeout(120_000);
+    const generation = localOllamaRuntime.signal;
+    const signal = AbortSignal.any([generation, AbortSignal.timeout(120_000)]);
     const call = async (...args: Parameters<Transport>) => {
       try {
-        return await this.transport(...args);
+        signal.throwIfAborted();
+        const response = await this.transport(...args);
+        signal.throwIfAborted();
+        return response;
       } catch (error) {
+        generation.throwIfAborted();
         if (error instanceof LocalDecisionUnavailable) throw error;
+        if (args[0] === "/v1/systemone" && error instanceof SyntaxError) {
+          throw new InvalidLocalDecision();
+        }
         throw new LocalDecisionUnavailable(
           signal.aborted
             ? "Local analysis timed out. Check Ollama and try again."
@@ -132,9 +146,7 @@ export class LocalDecisionAnalyzer {
       }),
     );
     if (!result.success || (result.data.model !== undefined && result.data.model !== this.model)) {
-      throw new LocalDecisionUnavailable(
-        "Ollama returned an invalid decision. No analysis was saved.",
-      );
+      throw new InvalidLocalDecision();
     }
     return { needs_reply: result.data.answers.triage.choice === "Priority", reason: "" };
   }

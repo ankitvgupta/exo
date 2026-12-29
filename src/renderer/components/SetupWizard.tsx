@@ -462,7 +462,8 @@ export function SetupWizard({ onComplete }: SetupWizardProps) {
                   On the first local analysis, Exo reuses Ollama at 127.0.0.1:11434 or starts the
                   installed CLI if the service isn’t running. Exo won’t install software, download
                   models, or fall back to the cloud. No cloud key is needed for email analysis and
-                  priority. AI drafts and sender lookup still require a cloud provider.
+                  priority. Automatic drafts and sender lookup start off. You can enable them in
+                  General settings after configuring a cloud provider.
                 </p>
               )}
 

@@ -27,6 +27,7 @@ import {
   DEFAULT_OLLAMA_MODEL,
   DEFAULT_BACKGROUND_AGENT_PROVIDER,
   resolveBackgroundAgentProviderId,
+  resolveAgentOllamaConfig,
   applyAgentDrafterSelection,
   isAgentRuntimeAvailable,
   type BlockedSender,
@@ -104,6 +105,7 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
     useState<SenderLookupProvider>("anthropic");
   const [exaApiKey, setExaApiKey] = useState("");
   const [syncDraftsToGmail, setSyncDraftsToGmail] = useState(false);
+  const [autoDraftEnabled, setAutoDraftEnabled] = useState(false);
   const [modelConfig, setModelConfig] = useState<ModelConfig>(DEFAULT_MODEL_CONFIG);
   const [localAnalysisModel, setLocalAnalysisModel] = useState<LocalAnalysisModel>();
   const [featureProviders, setFeatureProviders] = useState<Record<string, LlmProvider>>({});
@@ -248,6 +250,14 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
   });
   const opencodeRuntimeAvailable = isAgentRuntimeAvailable("opencode", runtimeGates);
   const hostlerRuntimeAvailable = isAgentRuntimeAvailable("hostler", runtimeGates);
+  const drafterConfigured = Boolean(
+    generalConfig?.anthropicApiKey?.trim() ||
+    resolveAgentOllamaConfig({ featureProviders, ollamaCloud: generalConfig?.ollamaCloud }) ||
+    (effectiveBackgroundProvider === DEFAULT_BACKGROUND_AGENT_PROVIDER &&
+      claudeAuthStatus === "authenticated") ||
+    (effectiveBackgroundProvider !== DEFAULT_BACKGROUND_AGENT_PROVIDER &&
+      effectiveBackgroundProvider !== "opencode"),
+  );
 
   useEffect(() => {
     if (prompts) {
@@ -291,6 +301,7 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
       setSenderLookupProvider(generalConfig.senderLookupProvider ?? "anthropic");
       setExaApiKey(generalConfig.exaApiKey ?? "");
       setSyncDraftsToGmail(generalConfig.syncDraftsToGmail ?? false);
+      setAutoDraftEnabled(generalConfig.autoDraft?.enabled !== false);
       setModelConfig({ ...DEFAULT_MODEL_CONFIG, ...generalConfig.modelConfig });
       setLocalAnalysisModel(generalConfig.localAnalysisModel);
       setFeatureProviders(generalConfig.featureProviders ?? {});
@@ -455,6 +466,10 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
   };
 
   const handleSaveGeneral = async () => {
+    if (autoDraftEnabled && generalConfig?.autoDraft?.enabled === false && !drafterConfigured) {
+      setGeneralSaveResult("Configure the Agent Drafter before enabling automatic drafts.");
+      return;
+    }
     setIsSavingGeneral(true);
     setGeneralSaveResult(null);
     try {
@@ -463,6 +478,7 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
         senderLookupProvider,
         exaApiKey: exaApiKey || undefined,
         syncDraftsToGmail,
+        autoDraft: { enabled: autoDraftEnabled },
         modelConfig,
         localAnalysisModel,
         featureProviders,
@@ -1564,6 +1580,25 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
                               drafts through them.
                             </p>
                           )}
+                        {isBackgroundAgentRow && (
+                          <label className="mt-2 flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+                            <input
+                              type="checkbox"
+                              checked={autoDraftEnabled}
+                              disabled={
+                                !generalConfigFresh || (!autoDraftEnabled && !drafterConfigured)
+                              }
+                              onChange={(event) => setAutoDraftEnabled(event.currentTarget.checked)}
+                            />
+                            Automatically draft replies to Priority emails
+                          </label>
+                        )}
+                        {isBackgroundAgentRow && !autoDraftEnabled && !drafterConfigured && (
+                          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                            Configure Anthropic in Agents or connect Ollama Cloud in Extensions and
+                            select it for both Agent Drafter and Agent Chat.
+                          </p>
+                        )}
                       </div>
                     );
                   })}
@@ -2406,11 +2441,20 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
                           setIsRerunningAll(false);
                         }
                       }}
-                      disabled={isRerunningAll}
+                      disabled={
+                        isRerunningAll ||
+                        !generalConfigFresh ||
+                        generalConfig?.autoDraft?.enabled === false
+                      }
                       className="px-4 py-1.5 bg-orange-500 dark:bg-orange-600 text-white text-sm font-medium rounded-lg hover:bg-orange-600 dark:hover:bg-orange-700 transition-colors disabled:opacity-50"
                     >
                       {isRerunningAll ? "Rerunning..." : "Rerun All Drafts"}
                     </button>
+                    {generalConfig?.autoDraft?.enabled === false && (
+                      <p className="text-sm text-gray-500 dark:text-gray-400">
+                        Enable automatic drafts in General settings to rerun drafts.
+                      </p>
+                    )}
                     {rerunResult && (
                       <p
                         className={`text-sm ${rerunResult.startsWith("Error") ? "text-red-600 dark:text-red-400" : "text-green-600 dark:text-green-400"}`}

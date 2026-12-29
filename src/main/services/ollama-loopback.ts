@@ -22,6 +22,10 @@ export async function requestOllama(
       resolve,
     );
     req.on("error", reject);
+    req.once("upgrade", (_, socket) => {
+      socket.destroy();
+      reject(new Error("Unexpected HTTP upgrade"));
+    });
     req.end(payload ? JSON.stringify(payload) : undefined);
   });
   try {

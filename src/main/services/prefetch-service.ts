@@ -1,5 +1,9 @@
 import { analyzeInboxEmail } from "./analyze-inbox-email";
-import { LocalDecisionUnavailable } from "./local-ollama-runtime";
+import {
+  InvalidLocalDecision,
+  LocalDecisionUnavailable,
+  localOllamaRuntime,
+} from "./local-ollama-runtime";
 import { ArchiveReadyAnalyzer } from "./archive-ready-analyzer";
 import {
   getEmail,
@@ -102,7 +106,7 @@ class PrefetchService {
   private isRunning = false;
   private queue: PrefetchTask[] = [];
   private status: PrefetchStatus = "idle";
-  private localAnalysisError?: string;
+  private localFailures = new Map<string, string>();
   private currentTask?: PrefetchTask;
   private archiveReadyAnalyzer: ArchiveReadyAnalyzer | null = null;
 
@@ -200,7 +204,9 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
   async queueEmails(emailIds: string[]): Promise<void> {
     log.info(`[Prefetch] Queueing ${emailIds.length} emails for prefetch`);
 
+    const queued = new Set(this.queue.filter((t) => t.type === "analysis").map((t) => t.emailId));
     for (const emailId of emailIds) {
+      if (queued.has(emailId)) continue;
       // First, queue analysis if not already analyzed
       const email = getEmail(emailId);
       if (!email) continue;
@@ -209,6 +215,7 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
       if (email.labelIds?.includes("SENT")) continue;
 
       if (!email.analysis && !this.processedAnalysis.has(emailId)) {
+        queued.add(emailId);
         this.queue.push({
           emailId,
           type: "analysis",
@@ -280,6 +287,13 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
     );
 
     const unanalyzed = inboxEmails.filter((e) => !e.analysis);
+    if (this.localFailures.size) {
+      const pending = new Set(unanalyzed.map((e) => e.id));
+      for (const id of this.localFailures.keys()) {
+        if (!pending.has(id)) this.localFailures.delete(id);
+      }
+      this.emitProgress();
+    }
 
     // Queue analysis for unanalyzed emails
     if (unanalyzed.length > 0) {
@@ -536,7 +550,7 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
     // "agent-draft" entry here is never used at runtime — it exists only to
     // satisfy the Record<PrefetchTask["type"], number> type requirement.
     const CONCURRENCY: Record<PrefetchTask["type"], number> = {
-      analysis: getConfig().localAnalysisModel !== undefined ? 1 : 10,
+      analysis: 10,
       "archive-ready": 10,
       // Sender-profile tasks make Claude API calls then do synchronous DB
       // reads/writes on resolution. With 10 concurrent tasks resolving near-
@@ -581,10 +595,14 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
         // Take up to MAX_CONCURRENT tasks of the same type
         const batch: PrefetchTask[] = [];
         const firstTask = this.queue[0];
+        if (!firstTask) break;
         const batchType = firstTask.type;
 
         // Collect up to the type-specific concurrency limit
-        const maxForType = CONCURRENCY[batchType];
+        const maxForType =
+          batchType === "analysis" && getConfig().localAnalysisModel !== undefined
+            ? 1
+            : CONCURRENCY[batchType];
         let i = 0;
         while (i < this.queue.length && batch.length < maxForType) {
           if (this.queue[i].type === batchType) {
@@ -683,7 +701,8 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
     if (this.processedAnalysis.has(emailId)) return;
 
     const email = getEmail(emailId);
-    if (!email) {
+    if (!email || (email.labelIds && !email.labelIds.includes("INBOX"))) {
+      this.localFailures.delete(emailId);
       this.processedAnalysis.add(emailId);
       return;
     }
@@ -694,12 +713,14 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
     // message) don't burn Claude tokens on it.
     if (email.accountId && isSenderBlocked(this.extractSenderEmail(email.from), email.accountId)) {
       log.info(`[Prefetch] Skipping blocked sender for ${emailId}`);
+      this.localFailures.delete(emailId);
       this.processedAnalysis.add(emailId);
       return;
     }
 
     // If already analyzed (e.g. by autoAnalyzeEmails), still queue sender-profile
     if (email.analysis) {
+      this.localFailures.delete(emailId);
       this.processedAnalysis.add(emailId);
       const config = getConfig();
       if (config.enableSenderLookup ?? true) {
@@ -718,9 +739,11 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
 
     log.info(`[Prefetch] Analyzing email ${emailId}`);
 
+    const signal = localOllamaRuntime.signal;
     try {
       const result = await analyzeInboxEmail(email);
-      this.localAnalysisError = undefined;
+      signal.throwIfAborted();
+      this.localFailures.delete(emailId);
       this.processedAnalysis.add(emailId);
       this.processedCounts.analysis++;
 
@@ -729,6 +752,7 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
       // Notify renderer that this email was analyzed
       const notify = await getNotifyFn();
       notify(emailId);
+      if (signal.aborted) return;
 
       // Queue follow-up tasks based on analysis result
       const config = getConfig();
@@ -805,12 +829,26 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
         }
       }
     } catch (error) {
-      log.error({ err: error }, `[Prefetch] Failed to analyze ${emailId}`);
-      if (error instanceof LocalDecisionUnavailable) {
-        this.localAnalysisError = error.message;
-        this.queue = this.queue.filter((task) => task.type !== "analysis");
+      if (signal.aborted) {
+        if (!localOllamaRuntime.signal.aborted && !getEmail(emailId)?.analysis) {
+          this.queue.push({ emailId, type: "analysis", priority: 0 });
+        }
+        return;
       }
-      if (getConfig().localAnalysisModel !== undefined) return;
+      log.error({ err: error }, `[Prefetch] Failed to analyze ${emailId}`);
+      if (getConfig().localAnalysisModel !== undefined) {
+        const reason =
+          error instanceof LocalDecisionUnavailable ? error.message : "Local analysis failed.";
+        this.localFailures.set(emailId, reason);
+        if (error instanceof LocalDecisionUnavailable && !(error instanceof InvalidLocalDecision)) {
+          this.queue = this.queue.filter((task) => {
+            if (task.type !== "analysis") return true;
+            this.localFailures.set(task.emailId, reason);
+            return false;
+          });
+        }
+        return;
+      }
 
       // Still queue sender-profile even when analysis fails.
       // Extension enrichments (e.g. third-party services) don't depend on
@@ -832,6 +870,13 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
         }
       }
     }
+  }
+
+  analysisProviderChanged(): void {
+    const retry = [...this.localFailures.keys()];
+    this.localFailures.clear();
+    this.emitProgress();
+    if (retry.length) void this.queueEmails(retry);
   }
 
   private async processSenderProfile(emailId: string): Promise<void> {
@@ -993,6 +1038,12 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
    * so it can research context before drafting.
    */
   private async processAgentDraft(emailId: string): Promise<void> {
+    if (getConfig().autoDraft?.enabled === false) {
+      this.forceQueuedDrafts.delete(emailId);
+      this.removeFromProcessedDrafts(emailId);
+      this.markAgentDraftDone(emailId, "completed");
+      return;
+    }
     // Force-queued items bypass the processedDrafts guard — the DB seed on startup
     // could re-add a previously-completed email to processedDrafts during the window
     // between forceQueueAgentDraft() clearing it and the task actually running.
@@ -1260,7 +1311,7 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
 
     return {
       status: this.status,
-      localAnalysisError: this.localAnalysisError,
+      localAnalysisError: this.localFailures.values().next().value,
       queueLength: this.queue.length,
       currentTask: this.currentTask
         ? {
@@ -1287,7 +1338,6 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
    * Reset caches - call when config changes
    */
   reset(): void {
-    this.localAnalysisError = undefined;
     this.archiveReadyAnalyzer = null;
     // Don't reset processed sets - those track what's been done this session
   }
@@ -1358,6 +1408,7 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
    * clearly cares about this thread (they had a draft), so we should always re-draft.
    */
   forceQueueAgentDraft(emailId: string): void {
+    if (getConfig().autoDraft?.enabled === false) return;
     // Clear processedDrafts since this is an explicit re-queue after draft cleanup.
     // Without this, a previously-processed email would be silently skipped.
     this.processedDrafts.delete(emailId);
@@ -1459,6 +1510,7 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
    */
   clearForRerun(): void {
     this.reset();
+    this.localFailures.clear();
     this.queue = [];
     this.cachedInboxEmails = null;
     this.startupCacheOpen = false;
