@@ -1,4 +1,5 @@
-import { google, type gmail_v1 } from "googleapis";
+import { gmail, type gmail_v1 } from "googleapis/build/src/apis/gmail/index.js";
+import { oauth2 } from "googleapis/build/src/apis/oauth2/index.js";
 import { OAuth2Client } from "google-auth-library";
 import { createServer, type Server } from "http";
 import { readFile, writeFile, readdir, copyFile, access } from "fs/promises";
@@ -155,7 +156,7 @@ interface InlineImageInfo {
 
 export class GmailClient {
   private oauth2Client: OAuth2Client | null = null;
-  private gmail: ReturnType<typeof google.gmail> | null = null;
+  private gmail: gmail_v1.Gmail | null = null;
   private lastHistoryId: string | null = null;
   private accountId: string; // For multi-account support
   private cachedAccountInfo: { email: string; displayName: string | null } | null | undefined =
@@ -221,7 +222,7 @@ export class GmailClient {
     const tokens = await this.loadOrRefreshTokens();
     this.oauth2Client.setCredentials(tokens);
 
-    this.gmail = google.gmail({ version: "v1", auth: this.oauth2Client });
+    this.gmail = gmail({ version: "v1", auth: this.oauth2Client });
     log.info("Connected to Gmail API");
   }
 
@@ -455,7 +456,7 @@ export class GmailClient {
     }
     const tokens = await this.doOAuthFlow();
     this.oauth2Client.setCredentials(tokens);
-    this.gmail = google.gmail({ version: "v1", auth: this.oauth2Client });
+    this.gmail = gmail({ version: "v1", auth: this.oauth2Client });
     log.info(`[Gmail] Re-authenticated account ${this.accountId}`);
   }
 
@@ -1584,8 +1585,8 @@ export class GmailClient {
 
       // Last resort: fetch name from OAuth2 userinfo (requires userinfo.profile scope)
       try {
-        const oauth2 = google.oauth2({ version: "v2", auth: this.oauth2Client! });
-        const userInfo = await oauth2.userinfo.get();
+        const client = oauth2({ version: "v2", auth: this.oauth2Client! });
+        const userInfo = await client.userinfo.get();
         const name = userInfo.data.name?.trim() || null;
         if (name) {
           log.info(`[GmailClient] Display name from userinfo: "${name}"`);
