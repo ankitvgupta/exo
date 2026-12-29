@@ -200,7 +200,6 @@ interface AppState {
   // Tracks which email within an open thread the user has focused on (clicked/expanded).
   // Keyboard shortcuts (r, R, f, Enter) act on this email when in full view mode.
   focusedThreadEmailId: string | null;
-  expandedThreads: Set<string>;
   isLoading: boolean;
   isAnalyzing: boolean;
   error: string | null;
@@ -363,7 +362,6 @@ interface AppState {
   setSelectedEmailId: (id: string | null) => void;
   setSelectedThreadId: (id: string | null) => void;
   setFocusedThreadEmailId: (id: string | null) => void;
-  toggleThreadExpanded: (threadId: string) => void;
   setLoading: (loading: boolean) => void;
   setAnalyzing: (analyzing: boolean) => void;
   setError: (error: string | null) => void;
@@ -591,7 +589,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   selectedEmailId: null,
   selectedThreadId: null,
   focusedThreadEmailId: null,
-  expandedThreads: new Set(),
   isLoading: false,
   isAnalyzing: false,
   error: null,
@@ -884,16 +881,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   setSelectedEmailId: (id) => set({ selectedEmailId: id }),
   setSelectedThreadId: (id) => set({ selectedThreadId: id }),
   setFocusedThreadEmailId: (id) => set({ focusedThreadEmailId: id }),
-  toggleThreadExpanded: (threadId) =>
-    set((state) => {
-      const newExpanded = new Set(state.expandedThreads);
-      if (newExpanded.has(threadId)) {
-        newExpanded.delete(threadId);
-      } else {
-        newExpanded.add(threadId);
-      }
-      return { expandedThreads: newExpanded };
-    }),
   setLoading: (loading) => set({ isLoading: loading }),
   setAnalyzing: (analyzing) => set({ isAnalyzing: analyzing }),
   setError: (error) => set({ error }),
