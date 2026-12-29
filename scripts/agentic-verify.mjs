@@ -26,7 +26,8 @@
  */
 
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execSync } from "node:child_process";
@@ -133,6 +134,14 @@ if (!["verify-diff", "explore"].includes(MODE)) {
 if (!process.env.ANTHROPIC_API_KEY) {
   console.error(`ANTHROPIC_API_KEY is required. Put it in .env.local (see .env.local.example).`);
   process.exit(1);
+}
+
+const demoKey = DATA_MODE_RAW === "demo" ? process.env.ANTHROPIC_API_KEY : undefined;
+if (demoKey) {
+  delete process.env.ANTHROPIC_API_KEY;
+  for (const key of Object.keys(process.env)) {
+    if (/^(EXOEMAILTEST_|MAIN_VITE_GOOGLE_|ANTHROPIC_)/.test(key)) delete process.env[key];
+  }
 }
 
 // ============================================================
@@ -350,7 +359,12 @@ function launchElectron(dataMode) {
           EXO_DISABLE_PREFETCH: "true",
           EXO_HEADLESS: "true",
         }
-      : { ...process.env, EXO_DEMO_MODE: "true", EXO_HEADLESS: "true" };
+      : {
+          ...process.env,
+          EXO_DEMO_MODE: "true",
+          EXO_HEADLESS: "true",
+          ...(demoKey && { EXO_USER_DATA_DIR: mkdtempSync(join(tmpdir(), "exo-demo-")) }),
+        };
   log(`Launching Electron in ${dataMode} mode with --remote-debugging-port=${CDP_PORT}...`);
   // `detached: true` makes the child the leader of a new process group.
   // We can then signal the whole tree at once via `process.kill(-pid, ...)`.
@@ -359,7 +373,15 @@ function launchElectron(dataMode) {
   // we've leaked dozens of these from aborted pre-pr / agentic-verify runs.
   const electron = spawn(
     "npx",
-    ["electron-vite", "dev", "--", `--remote-debugging-port=${CDP_PORT}`],
+    [
+      "electron-vite",
+      "dev",
+      ...(demoKey && process.env.EXO_VERIFY_INPUTS
+        ? ["--config", "scripts/agentic-demo.config.mjs"]
+        : []),
+      "--",
+      `--remote-debugging-port=${CDP_PORT}`,
+    ],
     {
       env: launchEnv,
       stdio: ["ignore", "pipe", "pipe"],
@@ -591,6 +613,15 @@ async function main() {
     const result = query({
       prompt,
       options: {
+        ...(demoKey && {
+          tools: [],
+          strictMcpConfig: true,
+          env: {
+            ...process.env,
+            ANTHROPIC_API_KEY: demoKey,
+            CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1",
+          },
+        }),
         model: "claude-sonnet-4-6",
         maxTurns: ACTION_BUDGET,
         maxBudgetUsd: BUDGET_USD,

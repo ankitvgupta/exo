@@ -13,7 +13,7 @@ import { readFileSync, readdirSync, writeFileSync } from "fs";
 import { join } from "path";
 import { EmailAnalyzer } from "../../src/main/services/email-analyzer";
 import type { Email, AnalysisResult } from "../../src/shared/types";
-import { resolveModelId, DEFAULT_MODEL_CONFIG } from "../../src/shared/types";
+import { resolveModelId, DEFAULT_MODEL_CONFIG, EmailSchema } from "../../src/shared/types";
 import {
   scoreDeterministic,
   type DeterministicResult,
@@ -50,11 +50,22 @@ interface Baseline {
 const FIXTURES_DIR = join(import.meta.dirname, "fixtures");
 const BASELINE_PATH = join(import.meta.dirname, "baseline.json");
 
-export function loadFixtures(): EvalFixture[] {
+export function loadFixtures(inputDir?: string): EvalFixture[] {
   const files = readdirSync(FIXTURES_DIR).filter((f) => f.endsWith(".json"));
   return files.map((f) => {
     const raw = readFileSync(join(FIXTURES_DIR, f), "utf-8");
-    return JSON.parse(raw) as EvalFixture;
+    const fixture: EvalFixture = JSON.parse(raw);
+    if (!inputDir) return fixture;
+    const replacement: EvalFixture = JSON.parse(
+      readFileSync(join(inputDir, "fixtures", f), "utf8"),
+    );
+    if (
+      replacement.id !== fixture.id ||
+      replacement.expected.needs_reply !== fixture.expected.needs_reply
+    ) {
+      throw new Error(`Verification fixture no longer matches ${f}`);
+    }
+    return { ...fixture, email: EmailSchema.parse(replacement.email) };
   });
 }
 
@@ -74,24 +85,16 @@ function saveBaseline(scores: Record<string, number>): void {
 
 // --- Runner ---
 
-async function runEval(fixtures: EvalFixture[]): Promise<EvalReport> {
+async function runEval(fixtures: EvalFixture[], teaching?: string): Promise<EvalReport> {
   // Pass the app's actual default analysis model. Constructing with no args
   // falls back to the retired legacy default (claude-sonnet-4-20250514 → 404).
-  const analyzer = new EmailAnalyzer(resolveModelId(DEFAULT_MODEL_CONFIG.analysis));
+  const analyzer = new EmailAnalyzer(resolveModelId(DEFAULT_MODEL_CONFIG.analysis), teaching);
   const results: EvalReport["results"] = [];
   const regressions: string[] = [];
   const baseline = loadBaseline();
 
   for (const fixture of fixtures) {
-    let actual: AnalysisResult;
-    try {
-      actual = await analyzer.analyze(fixture.email);
-    } catch (err) {
-      // Treat API errors as a zero score rather than crashing the whole run
-      const errMsg = err instanceof Error ? err.message : String(err);
-      console.error(`  FAIL [${fixture.id}]: ${errMsg}`);
-      actual = { needs_reply: !fixture.expected.needs_reply, reason: `Error: ${errMsg}` };
-    }
+    const actual = await analyzer.analyze(fixture.email);
 
     const scored = scoreDeterministic(fixture.id, actual, fixture.expected);
 
@@ -152,14 +155,18 @@ function printReport(report: EvalReport): void {
 async function main(): Promise<void> {
   const updateBaseline = process.argv.includes("--update-baseline");
 
-  const fixtures = loadFixtures();
+  const inputDir = process.env.EXO_VERIFY_INPUTS;
+  if (inputDir && updateBaseline) throw new Error("Cannot update baselines with alternate inputs");
+  const teaching = inputDir ? readFileSync(join(inputDir, "teaching.txt"), "utf8") : undefined;
+  if (inputDir && !teaching?.trim()) throw new Error("Missing verification teaching examples");
+  const fixtures = loadFixtures(inputDir);
   if (fixtures.length === 0) {
     console.error("No fixtures found in", FIXTURES_DIR);
     process.exit(1);
   }
 
   console.log(`Running ${fixtures.length} eval fixtures...`);
-  const report = await runEval(fixtures);
+  const report = await runEval(fixtures, teaching);
 
   printReport(report);
 

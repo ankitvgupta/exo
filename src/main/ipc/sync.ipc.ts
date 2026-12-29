@@ -712,6 +712,13 @@ export function registerSyncIpc(): void {
       }
       log.info(`[Demo] Saved ${Object.keys(DEMO_DRAFT_RESPONSES).length} demo drafts to database`);
 
+      if (isDemoMode && process.env.EXO_VERIFY_INPUTS) {
+        return {
+          success: true,
+          data: [{ accountId: "default", email: "me@example.com", isConnected: true }],
+        };
+      }
+
       // Save demo archive-ready data so the Archive Ready view has content
       const demoArchiveReady = [
         {

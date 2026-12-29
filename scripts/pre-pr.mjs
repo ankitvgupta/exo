@@ -34,7 +34,7 @@
 
 import { execSync, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { injectIntoPrBody } from "./lib/pr-body-splice.mjs";
 import { upsertPrComment } from "./lib/pr-comment-upsert.mjs";
@@ -68,9 +68,6 @@ function loadEnvFile(path) {
   }
 }
 
-loadEnvFile(join(REPO_ROOT, ".env.local"));
-loadEnvFile(join(REPO_ROOT, ".env"));
-
 // ============================================================
 // CLI
 // ============================================================
@@ -80,8 +77,53 @@ const QUICK = args.has("--quick");
 const FULL_SYNC = args.has("--full-sync");
 const NO_INJECT = args.has("--no-inject");
 const NO_COMMENT = args.has("--no-comment");
+const DEMO = args.has("--data=demo");
 
 const MODE = QUICK ? "quick" : FULL_SYNC ? "full-sync" : "full";
+
+if (DEMO) {
+  if (MODE !== "full" || !NO_INJECT || !NO_COMMENT) {
+    throw new Error("Use --data=demo with --no-inject --no-comment in full mode");
+  }
+  for (const dir of [REPO_ROOT, join(REPO_ROOT, "src/renderer")]) {
+    if (
+      readdirSync(dir).some((name) => /^\.env(?:\.|$)/.test(name) && !name.endsWith(".example"))
+    ) {
+      throw new Error("Run demo verification in a clean checkout without dotenv files");
+    }
+  }
+  for (const name of ["EXO_VERIFY_INPUTS", "EXO_USER_DATA_DIR"]) {
+    if (!isAbsolute(process.env[name] ?? "")) throw new Error(`${name} must be an absolute path`);
+  }
+  for (const file of ["fixtures", "teaching.txt", "inbox.json"]) {
+    if (!existsSync(join(process.env.EXO_VERIFY_INPUTS, file))) {
+      throw new Error(`Missing verification input: ${file}`);
+    }
+  }
+  for (const file of ["tokens.json", "credentials.json"]) {
+    if (!existsSync(join(process.env.EXO_USER_DATA_DIR, file))) {
+      throw new Error(`Missing dedicated Gmail setup: ${file}`);
+    }
+  }
+} else {
+  loadEnvFile(join(REPO_ROOT, ".env.local"));
+  loadEnvFile(join(REPO_ROOT, ".env"));
+}
+
+const gmailEnv = {};
+if (DEMO) {
+  for (const key of [
+    "EXO_USER_DATA_DIR",
+    "EXOEMAILTEST_EMAIL",
+    "EXOEMAILTEST_CLIENT_ID",
+    "EXOEMAILTEST_CLIENT_SECRET",
+    "EXOEMAILTEST_REFRESH_TOKEN",
+  ]) {
+    if (!process.env[key]) throw new Error(`${key} is required for cached Gmail`);
+    gmailEnv[key] = process.env[key];
+    delete process.env[key];
+  }
+}
 
 function gitShortSha() {
   // --short=7 (not bare --short) so the length matches the CI side
@@ -199,10 +241,16 @@ function runPhase(name, cmd, argv, opts = {}) {
   const start = Date.now();
   console.log(`\n──── ${name} ────`);
   console.log(`  $ ${cmd} ${argv.join(" ")}`);
+  const env = { ...process.env, ...(opts.env ?? {}) };
+  if (DEMO && opts.env?.EXO_REAL_GMAIL_TEST === "true") {
+    delete env.ANTHROPIC_API_KEY;
+    delete env.EXO_VERIFY_INPUTS;
+    Object.assign(env, gmailEnv);
+  }
   const res = spawnSync(cmd, argv, {
     cwd: opts.cwd ?? REPO_ROOT,
     stdio: ["inherit", "pipe", "pipe"],
-    env: { ...process.env, ...(opts.env ?? {}) },
+    env,
     encoding: "utf8",
   });
   const ms = Date.now() - start;
@@ -314,6 +362,7 @@ async function main() {
       "--budget-usd=1.5",
       "--timeout-ms=1200000",
       "--action-budget=70",
+      ...(DEMO ? ["--data=demo"] : []),
     ],
     noUiSurface ? { softExits: [3] } : {},
   );
