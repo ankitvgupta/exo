@@ -2,6 +2,7 @@ import { ipcMain, nativeTheme, BrowserWindow, shell, dialog } from "electron";
 import Store from "electron-store";
 import {
   type Config,
+  type SettingsSnapshot,
   type EAConfig,
   type IpcResponse,
   type ThemePreference,
@@ -101,6 +102,10 @@ function getStore(): Store<{ config: Config }> {
     });
   }
   return _store;
+}
+
+export function resolveAgentAnthropicKey(config: Config): string | undefined {
+  return config.anthropicApiKey || process.env.ANTHROPIC_API_KEY || undefined;
 }
 
 export function getConfig(): Config {
@@ -204,7 +209,7 @@ export function getSenderLookupConfig(): {
     exaApiKey: config.exaApiKey ?? "",
     // process.env fallback covers dev (.env) and packaged builds where the
     // SDK reads ANTHROPIC_API_KEY directly. Same lookup the LLM service uses.
-    anthropicConfigured: Boolean(config.anthropicApiKey || process.env.ANTHROPIC_API_KEY),
+    anthropicConfigured: Boolean(resolveAgentAnthropicKey(config)),
   };
 }
 
@@ -244,7 +249,7 @@ export function getBackgroundAgentProviderId(): string {
   const config = getConfig();
   const resolved = resolveBackgroundAgentProviderId(config);
   if (resolved === "opencode") {
-    const hasAnthropic = Boolean(config.anthropicApiKey || process.env.ANTHROPIC_API_KEY);
+    const hasAnthropic = Boolean(resolveAgentAnthropicKey(config));
     const hasOllama = Boolean(config.ollamaCloud?.apiKey);
     if (!hasAnthropic && !hasOllama) return DEFAULT_BACKGROUND_AGENT_PROVIDER;
   }
@@ -339,9 +344,13 @@ export function registerSettingsIpc(): void {
   );
 
   // Get current config
-  ipcMain.handle("settings:get", async (): Promise<IpcResponse<Config>> => {
+  ipcMain.handle("settings:get", async (): Promise<IpcResponse<SettingsSnapshot>> => {
     try {
-      return { success: true, data: getConfig() };
+      const config = getConfig();
+      return {
+        success: true,
+        data: { ...config, hasAnthropicKey: Boolean(resolveAgentAnthropicKey(config)?.trim()) },
+      };
     } catch (error) {
       return {
         success: false,

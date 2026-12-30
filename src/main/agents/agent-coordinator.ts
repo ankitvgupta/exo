@@ -10,7 +10,12 @@ import type {
   WorkerMessage,
 } from "./types";
 import { getEmailSyncService } from "../ipc/sync.ipc";
-import { getConfig, getFeatureModelConfig, getModelIdForFeature } from "../ipc/settings.ipc";
+import {
+  getConfig,
+  getFeatureModelConfig,
+  getModelIdForFeature,
+  resolveAgentAnthropicKey,
+} from "../ipc/settings.ipc";
 import { resolveAgentOllamaConfig } from "../../shared/types";
 import * as db from "../db";
 import { buildStyleContext } from "../services/style-profiler";
@@ -62,7 +67,7 @@ export class AgentCoordinator {
 
   private buildBaseConfig(): AgentFrameworkConfig {
     const appConfig = getConfig();
-    const apiKey = appConfig.anthropicApiKey || process.env.ANTHROPIC_API_KEY || undefined;
+    const apiKey = resolveAgentAnthropicKey(appConfig);
     const browser = appConfig.agentBrowser;
     const ollamaConfig = resolveAgentOllamaConfig(appConfig);
 

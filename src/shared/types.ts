@@ -554,6 +554,7 @@ export const ConfigSchema = z.object({
 });
 
 export type Config = z.infer<typeof ConfigSchema>;
+export type SettingsSnapshot = Config & { readonly hasAnthropicKey: boolean };
 
 /**
  * Resolve the Ollama Cloud config the agent framework should use, or `undefined`

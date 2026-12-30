@@ -11,7 +11,7 @@ import {
   MODEL_TIERS,
   MODEL_TIER_LABELS,
   type EAConfig,
-  type Config,
+  type SettingsSnapshot,
   type InboxDensity,
   type Signature,
   type McpServerConfig,
@@ -226,10 +226,10 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
     isFetchedAfterMount: generalConfigFresh,
   } = useQuery({
     queryKey: ["general-config"],
-    queryFn: async () => {
+    queryFn: async (): Promise<SettingsSnapshot> => {
       const result = await window.api.settings.get();
       if (result.success) {
-        return result.data as Config;
+        return result.data;
       }
       throw new Error(result.error);
     },
@@ -251,7 +251,7 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
   const opencodeRuntimeAvailable = isAgentRuntimeAvailable("opencode", runtimeGates);
   const hostlerRuntimeAvailable = isAgentRuntimeAvailable("hostler", runtimeGates);
   const hasDrafterKey = Boolean(
-    generalConfig?.anthropicApiKey?.trim() ||
+    generalConfig?.hasAnthropicKey ||
     resolveAgentOllamaConfig({ featureProviders, ollamaCloud: generalConfig?.ollamaCloud }),
   );
   const drafterConfigured =
