@@ -44,6 +44,7 @@ test("large search pages stay virtualized and restore the selected result after 
       }));
       return pageSizes;
     }, emails);
+    await page.evaluate(() => window.api.network.updateStatus(true));
     await page.locator("button[title*='Search']").first().click();
     await page.locator("input[placeholder*='Search']").fill("paginated");
     await page.keyboard.press("Enter");
