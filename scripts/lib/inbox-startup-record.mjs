@@ -52,6 +52,12 @@ async function absent(file) {
 
 const inspect = (id, format) => read("docker", ["inspect", "--format", format, id]);
 
+function hostPath(source) {
+  return process.platform === "darwin" ? source.replace(/^\/host_mnt(?=\/|$)/, "") || "/" : source;
+}
+
+const inside = (dir, file) => file === dir || file.startsWith(dir.replace(/\/$/, "") + "/");
+
 async function checkFixture(arm, sourceDir) {
   const id = arm.containerId;
   assert(digest.test(id) && revision.test(arm.revision) && digest.test(arm.packageSha256));
@@ -64,7 +70,6 @@ async function checkFixture(arm, sourceDir) {
   );
   assert(/^\/[a-zA-Z0-9/_-]+$/.test(arm.product));
   const mounts = JSON.parse(await inspect(id, "{{json .Mounts}}"));
-  const inside = (dir, file) => file === dir || file.startsWith(dir + "/");
   const packageMount = mounts
     .filter((m) => inside(m.Destination, arm.product))
     .sort((a, b) => b.Destination.length - a.Destination.length)[0];
@@ -77,11 +82,13 @@ async function checkFixture(arm, sourceDir) {
   if (sourceDir) {
     const [m] = interior;
     assert(
-      m.Type === "bind" && !m.RW && m.Destination === dest && m.Source === sourceDir,
+      m.Type === "bind" && !m.RW && m.Destination === dest && hostPath(m.Source) === sourceDir,
       "Expected only the fresh read-only observation directory",
     );
     assert(
-      !mounts.some((m) => m !== interior[0] && m.Type === "bind" && inside(m.Source, sourceDir)),
+      !mounts.some(
+        (m) => m !== interior[0] && m.Type === "bind" && inside(hostPath(m.Source), sourceDir),
+      ),
       "Unexpected host directory exposure",
     );
   }
@@ -438,11 +445,7 @@ export async function runWithStartupObservation(options) {
       (m) => m.Type === "bind",
     );
     assert(
-      !binds.some(
-        (m) =>
-          enrollmentFile === m.Source ||
-          enrollmentFile.startsWith(m.Source.replace(/\/$/, "") + "/"),
-      ),
+      !binds.some((m) => inside(hostPath(m.Source), enrollmentFile)),
       "Private enrollment visible to a worker",
     );
   }
