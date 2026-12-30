@@ -8,6 +8,43 @@ import {
   LocalOllamaRuntime,
 } from "../../src/main/services/local-ollama-runtime";
 
+test("local request diagnostics contain only transport metadata, never the payload or response", async () => {
+  const body = JSON.stringify({ statusCode: 500, path: "/untrusted", answers: {} });
+  const socket = new Duplex({
+    read() {
+      this.push(
+        `HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`,
+      );
+      this.push(null);
+    },
+    write(_chunk, _encoding, done) {
+      done();
+    },
+  });
+  const connection = mock.method(Agent.prototype, "createConnection", () => socket);
+  const observed: unknown[] = [];
+  try {
+    await requestOllama(
+      "/v1/systemone",
+      AbortSignal.timeout(2000),
+      { state: "private" },
+      (request) => observed.push(request),
+    );
+    expect(observed).toEqual([
+      {
+        hostname: "127.0.0.1",
+        port: 11434,
+        path: "/v1/systemone",
+        method: "POST",
+        statusCode: 200,
+        durationMs: expect.any(Number),
+      },
+    ]);
+  } finally {
+    connection.mock.restore();
+  }
+});
+
 function gate() {
   let open!: () => void;
   const waiting = new Promise<void>((resolve) => {

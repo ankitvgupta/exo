@@ -1,12 +1,12 @@
 import { getAccounts, getEmail, saveAnalysis } from "../db";
 import { getConfig, getFeatureModelConfig } from "../ipc/settings.ipc";
-import type { AnalysisResult, DashboardEmail, Email, LocalAnalysisModel } from "../../shared/types";
+import type { AnalysisResult, DashboardEmail, Email, LocalAnalysisRun } from "../../shared/types";
 import { EmailAnalyzer } from "./email-analyzer";
 import { withLlmCancellation } from "./llm-service";
 import { LocalDecisionAnalyzer } from "./local-decision-analyzer";
 import { localOllamaRuntime } from "./local-ollama-runtime";
 
-type InboxAnalysis = AnalysisResult & { completedLocalModel?: LocalAnalysisModel };
+type InboxAnalysis = AnalysisResult & { localRun?: LocalAnalysisRun };
 
 let localQueue = Promise.resolve();
 const pending = new Map<string, { signal: AbortSignal; result: Promise<InboxAnalysis> }>();
@@ -35,7 +35,7 @@ export function analyzeInboxEmail(
     const account = email.accountId
       ? accounts.find((a) => a.id === email.accountId)
       : (accounts.find((a) => a.isPrimary) ?? accounts[0]);
-    let result: AnalysisResult;
+    let result: InboxAnalysis;
     if (local !== undefined) {
       if (!account) throw new Error("Local analysis requires a mailbox owner");
       result = await new LocalDecisionAnalyzer(local).analyze(message, account.email);
@@ -61,7 +61,7 @@ export function analyzeInboxEmail(
       return { needs_reply: current.analysis.needsReply, reason: current.analysis.reason };
     }
     saveAnalysis(email.id, result.needs_reply, result.reason);
-    return local ? { ...result, completedLocalModel: local } : result;
+    return result;
   };
 
   if (local === undefined) return analyze();

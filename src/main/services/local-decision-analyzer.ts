@@ -1,7 +1,7 @@
 import { lt } from "semver";
 import { z } from "zod";
 import { UNTRUSTED_DATA_INSTRUCTION, wrapUntrustedEmail } from "../../shared/prompt-safety";
-import type { AnalysisResult, Email } from "../../shared/types";
+import type { AnalysisResult, Email, LocalAnalysisRun } from "../../shared/types";
 import { stripQuotedContent } from "./strip-quoted-content";
 import {
   InvalidLocalDecision,
@@ -34,10 +34,11 @@ type Transport = (
   path: "/api/tags" | "/v1/systemone",
   signal: AbortSignal,
   payload?: { model: Model; state: string; questions: typeof questions },
+  onResponse?: (request: LocalAnalysisRun["lastRequest"]) => void,
 ) => Promise<unknown>;
 
 function installedOllama(model: Model): Transport {
-  return async (path, signal, payload) => {
+  return async (path, signal, payload, onResponse) => {
     if (path === "/api/tags") {
       const running = await localOllamaRuntime.ensureReady();
       signal.throwIfAborted();
@@ -49,7 +50,7 @@ function installedOllama(model: Model): Transport {
         );
       }
     }
-    return requestOllama(path, signal, payload);
+    return requestOllama(path, signal, payload, onResponse);
   };
 }
 
@@ -103,7 +104,11 @@ export class LocalDecisionAnalyzer {
     private readonly transport: Transport = installedOllama(model),
   ) {}
 
-  async analyze(email: Email, userEmail?: string, _accountId?: string): Promise<AnalysisResult> {
+  async analyze(
+    email: Email,
+    userEmail?: string,
+    _accountId?: string,
+  ): Promise<AnalysisResult & { localRun?: LocalAnalysisRun }> {
     const generation = localOllamaRuntime.signal;
     const signal = AbortSignal.any([generation, AbortSignal.timeout(120_000)]);
     const call = async (...args: Parameters<Transport>) => {
@@ -138,16 +143,20 @@ export class LocalDecisionAnalyzer {
         `Local analysis requires the supported installed ${this.model} decision model.`,
       );
     }
+    let localRun: LocalAnalysisRun | undefined;
     const result = decision.safeParse(
-      await call("/v1/systemone", signal, {
-        model: this.model,
-        state: state(email, userEmail),
-        questions,
-      }),
+      await call(
+        "/v1/systemone",
+        signal,
+        { model: this.model, state: state(email, userEmail), questions },
+        (lastRequest) => {
+          localRun = { model: this.model, lastRequest };
+        },
+      ),
     );
     if (!result.success || (result.data.model !== undefined && result.data.model !== this.model)) {
       throw new InvalidLocalDecision();
     }
-    return { needs_reply: result.data.answers.triage.choice === "Priority", reason: "" };
+    return { needs_reply: result.data.answers.triage.choice === "Priority", reason: "", localRun };
   }
 }

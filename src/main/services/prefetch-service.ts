@@ -29,7 +29,7 @@ import { agentCoordinator } from "../agents/agent-coordinator";
 import { buildAutoDraftTaskId } from "../agents/task-id";
 import type { AgentContext } from "../agents/types";
 import { DEFAULT_AGENT_DRAFTER_PROMPT } from "../../shared/types";
-import type { DashboardEmail, LocalAnalysisModel } from "../../shared/types";
+import type { DashboardEmail, LocalAnalysisRun } from "../../shared/types";
 import { createLogger } from "./logger";
 
 const log = createLogger("prefetch");
@@ -80,7 +80,7 @@ export interface AgentDraftItem {
 export interface PrefetchProgress {
   status: PrefetchStatus;
   localAnalysisError?: string;
-  localAnalysisCompleted?: { model: LocalAnalysisModel; count: number };
+  localAnalysisCompleted?: LocalAnalysisRun & { count: number };
   queueLength: number;
   currentTask?: {
     emailId: string;
@@ -755,9 +755,9 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
       this.localFailures.delete(emailId);
       this.processedAnalysis.add(emailId);
       this.processedCounts.analysis++;
-      if (localOptIn && result.completedLocalModel) {
+      if (localOptIn && result.localRun) {
         this.localAnalysisCompleted = {
-          model: result.completedLocalModel,
+          ...result.localRun,
           count: (this.localAnalysisCompleted?.count ?? 0) + 1,
         };
       }

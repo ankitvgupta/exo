@@ -1,4 +1,5 @@
 import { Agent, request, type IncomingMessage } from "node:http";
+import type { LocalAnalysisRun } from "../../shared/types";
 
 // A private Agent never consults the process-wide proxy-aware global Agent.
 const agent = new Agent();
@@ -7,14 +8,14 @@ export async function requestOllama(
   path: "/api/version" | "/api/tags" | "/v1/systemone",
   signal: AbortSignal,
   payload?: object,
+  onResponse?: (request: LocalAnalysisRun["lastRequest"]) => void,
 ): Promise<unknown> {
+  const target = { hostname: "127.0.0.1", port: 11434, path, method: payload ? "POST" : "GET" };
+  const started = performance.now();
   const response = await new Promise<IncomingMessage>((resolve, reject) => {
     const req = request(
       {
-        hostname: "127.0.0.1",
-        port: 11434,
-        path,
-        method: payload ? "POST" : "GET",
+        ...target,
         agent,
         signal,
         headers: payload ? { "Content-Type": "application/json" } : {},
@@ -38,7 +39,13 @@ export async function requestOllama(
       if (size > 1024 * 1024) throw new Error("Oversized response");
       chunks.push(chunk);
     }
-    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const data: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    onResponse?.({
+      ...target,
+      statusCode: response.statusCode,
+      durationMs: Math.round(performance.now() - started),
+    });
+    return data;
   } finally {
     response.destroy();
   }

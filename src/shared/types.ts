@@ -301,6 +301,17 @@ export type ModelTier = z.infer<typeof ModelTierSchema>;
 
 export const LocalAnalysisModelSchema = z.enum(["tev1:latest", "d1:2b"]);
 export type LocalAnalysisModel = z.infer<typeof LocalAnalysisModelSchema>;
+export type LocalAnalysisRun = {
+  model: LocalAnalysisModel;
+  lastRequest: {
+    method: string;
+    hostname: string;
+    port: number;
+    path: string;
+    statusCode: number;
+    durationMs: number;
+  };
+};
 
 // Centralized mapping from tier to model ID. Update these when new model versions ship.
 // Opus uses the non-date-stamped alias because no pinned snapshot is available yet for 4.6.
