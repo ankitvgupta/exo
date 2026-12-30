@@ -1,47 +1,32 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { expect, test } from "@playwright/test";
-import { registerHooks } from "node:module";
+import { register } from "node:module";
 import { _setClientForTesting } from "../../src/main/services/llm-service";
 import { prior } from "./learner-fixture";
 
-async function loadLearners() {
-  const analysisUrl = new URL(
-    "../../src/main/services/analysis-edit-learner.ts?offline-selection",
-    import.meta.url,
-  ).href;
-  const draftUrl = new URL(
-    "../../src/main/services/draft-edit-learner.ts?offline-selection",
-    import.meta.url,
-  ).href;
-  const fixture = new URL("./learner-fixture.ts", import.meta.url).href;
-  const hooks = registerHooks({
-    resolve(specifier, context, nextResolve) {
-      if (context.parentURL === analysisUrl && specifier === "./draft-edit-learner") {
-        return { shortCircuit: true, url: draftUrl };
-      }
-      if (
-        (context.parentURL === analysisUrl || context.parentURL === draftUrl) &&
-        (specifier === "../ipc/settings.ipc" || specifier === "../db")
-      ) {
-        return { shortCircuit: true, url: fixture };
-      }
-      return nextResolve(specifier, context);
-    },
-  });
-  try {
-    const analysis: typeof import("../../src/main/services/analysis-edit-learner") = await import(
-      analysisUrl
-    );
-    const draft: typeof import("../../src/main/services/draft-edit-learner") = await import(
-      draftUrl
-    );
-    return { analysis, draft };
-  } finally {
-    hooks.deregister();
-  }
-}
-
-const { analysis, draft } = await loadLearners();
+const analysisUrl = new URL(
+  "../../src/main/services/analysis-edit-learner.ts?offline-selection",
+  import.meta.url,
+).href;
+const draftUrl = new URL(
+  "../../src/main/services/draft-edit-learner.ts?offline-selection",
+  import.meta.url,
+).href;
+const fixture = new URL("./learner-fixture.ts", import.meta.url).href;
+const dependencies = new Map([
+  ["../ipc/settings.ipc", fixture],
+  ["../db", fixture],
+]);
+register(new URL("./learner-loader.mjs", import.meta.url), {
+  data: new Map([
+    [analysisUrl, new Map([...dependencies, ["./draft-edit-learner", draftUrl]])],
+    [draftUrl, dependencies],
+  ]),
+});
+const analysis: typeof import("../../src/main/services/analysis-edit-learner") = await import(
+  analysisUrl
+);
+const draft: typeof import("../../src/main/services/draft-edit-learner") = await import(draftUrl);
 
 function fictionalExtraction() {
   const memory = {
