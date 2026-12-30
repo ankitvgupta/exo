@@ -11,7 +11,7 @@
 import type BetterSqlite3 from "better-sqlite3";
 import { createLogger } from "../services/logger";
 import { stripLargeDataUris, DATA_URI_STRIP_THRESHOLD } from "../../shared/body-sanitizer";
-import { FTS5_TRIGGERS } from "./schema";
+import { FTS5_TRIGGERS, SENT_HEADER_INDEX } from "./schema";
 
 const log = createLogger("db-migrations");
 
@@ -451,6 +451,15 @@ export const NUMBERED_MIGRATIONS: Migration[] = [
         // Existing installations retain the old trigger until explicitly replaced.
         db.exec("DROP TRIGGER IF EXISTS emails_fts_update");
         db.exec(FTS5_TRIGGERS);
+      }
+    },
+  },
+  {
+    version: 10,
+    name: "index_sent_headers_for_draft_style",
+    up: (db) => {
+      if (db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'emails'").get()) {
+        db.exec(SENT_HEADER_INDEX);
       }
     },
   },
