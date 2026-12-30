@@ -54,23 +54,26 @@ function fictionalExtraction() {
 }
 
 async function checkSelection(
+  site: "batch" | "single" | "analysis" | "draft",
   run: () => Promise<unknown>,
   prerequisite?: "extract" | "stream",
 ): Promise<void> {
   const blocked = new Error("Stopped at the offline client");
-  const selected: boolean[] = [];
+  const selected: (string | null)[] = [];
+  let transportAttempted = false;
   const client = new Anthropic({
     apiKey: "offline-only",
     maxRetries: 0,
     fetch: async () => {
-      throw blocked;
+      transportAttempted = true;
+      throw new Error("Unexpected transport invocation");
     },
   });
   let pending = prerequisite;
   Object.defineProperties(client.messages, {
     stream: {
       value() {
-        if (pending !== "stream") throw blocked;
+        if (pending !== "stream") throw new Error("Unexpected stream invocation");
         pending = undefined;
         return {
           finalMessage: async () => fictionalExtraction(),
@@ -84,7 +87,7 @@ async function checkSelection(
           pending = undefined;
           return Promise.resolve(fictionalExtraction());
         }
-        selected.push(model === "claude-sonnet-4-6");
+        selected.push(model === "claude-sonnet-4-6" ? model : null);
         throw blocked;
       },
     },
@@ -102,12 +105,17 @@ async function checkSelection(
     _setClientForTesting(null);
   }
   expect(pending).toBeUndefined();
+  expect(transportAttempted).toBe(false);
   expect(stopped).toBe(true);
-  expect(selected).toEqual([true]);
+  expect(selected).toEqual(["claude-sonnet-4-6"]);
+  await test.info().attach("learner-observation", {
+    body: JSON.stringify({ site, model: selected[0], blocked: stopped }),
+    contentType: "application/json",
+  });
 }
 
 test("selects Sonnet 4.6 when comparing a batch with prior guidance", async () => {
-  await checkSelection(() =>
+  await checkSelection("batch", () =>
     draft.filterAgainstPromotedMemories(
       [
         {
@@ -123,7 +131,7 @@ test("selects Sonnet 4.6 when comparing a batch with prior guidance", async () =
 });
 
 test("selects Sonnet 4.6 when comparing one item with prior guidance", async () => {
-  await checkSelection(() =>
+  await checkSelection("single", () =>
     draft.consolidateMemoryScopes(
       { content: "Use a single clear sentence.", scope: "global", scopeValue: null },
       [prior],
@@ -134,6 +142,7 @@ test("selects Sonnet 4.6 when comparing one item with prior guidance", async () 
 
 test("selects Sonnet 4.6 after extracting analysis guidance", async () => {
   await checkSelection(
+    "analysis",
     () =>
       analysis.learnFromPriorityOverrideInferred({
         emailId: "fictional-id",
@@ -152,6 +161,7 @@ test("selects Sonnet 4.6 after extracting analysis guidance", async () => {
 
 test("selects Sonnet 4.6 after extracting draft guidance", async () => {
   await checkSelection(
+    "draft",
     () =>
       draft.learnFromDraftEdit({
         threadId: "fictional-thread",
