@@ -29,7 +29,7 @@ import { agentCoordinator } from "../agents/agent-coordinator";
 import { buildAutoDraftTaskId } from "../agents/task-id";
 import type { AgentContext } from "../agents/types";
 import { DEFAULT_AGENT_DRAFTER_PROMPT } from "../../shared/types";
-import type { DashboardEmail } from "../../shared/types";
+import type { DashboardEmail, LocalAnalysisModel } from "../../shared/types";
 import { createLogger } from "./logger";
 
 const log = createLogger("prefetch");
@@ -80,6 +80,7 @@ export interface AgentDraftItem {
 export interface PrefetchProgress {
   status: PrefetchStatus;
   localAnalysisError?: string;
+  localAnalysisCompleted?: { model: LocalAnalysisModel; count: number };
   queueLength: number;
   currentTask?: {
     emailId: string;
@@ -109,6 +110,7 @@ class PrefetchService {
   private queue: PrefetchTask[] = [];
   private status: PrefetchStatus = "idle";
   private localFailures = new Map<string, { reason: string; localOptIn?: boolean }>();
+  private localAnalysisCompleted?: PrefetchProgress["localAnalysisCompleted"];
   private currentTask?: PrefetchTask;
   private archiveReadyAnalyzer: ArchiveReadyAnalyzer | null = null;
 
@@ -753,6 +755,12 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
       this.localFailures.delete(emailId);
       this.processedAnalysis.add(emailId);
       this.processedCounts.analysis++;
+      if (localOptIn && result.completedLocalModel) {
+        this.localAnalysisCompleted = {
+          model: result.completedLocalModel,
+          count: (this.localAnalysisCompleted?.count ?? 0) + 1,
+        };
+      }
 
       log.info(`[Prefetch] Analyzed ${emailId}: needs_reply=${result.needs_reply}`);
 
@@ -887,6 +895,8 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
 
   async analysisProviderChanged(startingLocal: boolean): Promise<void> {
     const signal = localOllamaRuntime.signal;
+    this.localAnalysisCompleted = undefined;
+    this.emitProgress();
     await this.retryLocalAnalysis();
     if (!startingLocal || process.env.EXO_DISABLE_PREFETCH === "true") return;
     const { emailSyncService } = await import("./email-sync");
@@ -1328,6 +1338,7 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
     return {
       status: this.status,
       localAnalysisError: this.localFailures.values().next().value?.reason,
+      localAnalysisCompleted: this.localFailures.size ? undefined : this.localAnalysisCompleted,
       queueLength: this.queue.length,
       currentTask: this.currentTask
         ? {
@@ -1527,6 +1538,7 @@ When you see emails in a thread where ${eaName} is coordinating scheduling with 
   clearForRerun(): void {
     this.reset();
     this.localFailures.clear();
+    this.localAnalysisCompleted = undefined;
     this.queue = [];
     this.cachedInboxEmails = null;
     this.startupCacheOpen = false;

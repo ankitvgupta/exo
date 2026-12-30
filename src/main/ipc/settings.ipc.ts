@@ -199,12 +199,14 @@ export function getModelIdForFeature(feature: keyof ModelConfig): string {
  * key at all, and silently falling back would just produce an AuthError.
  */
 export function getSenderLookupConfig(): {
+  enabled: boolean;
   provider: SenderLookupProvider;
   exaApiKey: string;
   anthropicConfigured: boolean;
 } {
   const config = getConfig();
   return {
+    enabled: config.enableSenderLookup ?? true,
     provider: config.senderLookupProvider ?? "anthropic",
     exaApiKey: config.exaApiKey ?? "",
     // process.env fallback covers dev (.env) and packaged builds where the

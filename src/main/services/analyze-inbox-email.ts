@@ -1,22 +1,24 @@
 import { getAccounts, getEmail, saveAnalysis } from "../db";
 import { getConfig, getFeatureModelConfig } from "../ipc/settings.ipc";
-import type { AnalysisResult, DashboardEmail, Email } from "../../shared/types";
+import type { AnalysisResult, DashboardEmail, Email, LocalAnalysisModel } from "../../shared/types";
 import { EmailAnalyzer } from "./email-analyzer";
 import { withLlmCancellation } from "./llm-service";
 import { LocalDecisionAnalyzer } from "./local-decision-analyzer";
 import { localOllamaRuntime } from "./local-ollama-runtime";
 
+type InboxAnalysis = AnalysisResult & { completedLocalModel?: LocalAnalysisModel };
+
 let localQueue = Promise.resolve();
-const pending = new Map<string, { signal: AbortSignal; result: Promise<AnalysisResult> }>();
+const pending = new Map<string, { signal: AbortSignal; result: Promise<InboxAnalysis> }>();
 
 export function analyzeInboxEmail(
   email: DashboardEmail,
   caller: "inbox" | "draft" = "inbox",
-): Promise<AnalysisResult> {
+): Promise<InboxAnalysis> {
   const config = getConfig();
   const local = config.localAnalysisModel;
   const signal = localOllamaRuntime.signal;
-  const analyze = async (): Promise<AnalysisResult> => {
+  const analyze = async (): Promise<InboxAnalysis> => {
     signal.throwIfAborted();
     const message: Email = {
       id: email.id,
@@ -59,7 +61,7 @@ export function analyzeInboxEmail(
       return { needs_reply: current.analysis.needsReply, reason: current.analysis.reason };
     }
     saveAnalysis(email.id, result.needs_reply, result.reason);
-    return result;
+    return local ? { ...result, completedLocalModel: local } : result;
   };
 
   if (local === undefined) return analyze();

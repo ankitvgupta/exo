@@ -31,6 +31,36 @@ async function launchDemo(testInfo: TestInfo, authenticated = false) {
   return app;
 }
 
+test("local analysis completion belongs to the model that classified the messages", async ({}, testInfo) => {
+  const app = await launchDemo(testInfo);
+  try {
+    const page = await app.firstWindow();
+    const settings = page.locator("button[title='Settings']");
+    await settings.waitFor();
+    await page.evaluate(() => window.api.settings.set({ localAnalysisModel: "d1:2b" }));
+    await settings.click();
+    const provider = page.getByLabel("Provider for Email Analysis");
+    await expect(provider).toHaveValue("d1:2b");
+    const status = page.getByRole("status").filter({ hasText: "classified" });
+    await expect(status).toHaveCount(0);
+
+    const { data: progress } = z
+      .object({ data: z.record(z.string(), z.unknown()) })
+      .parse(await page.evaluate(() => window.api.prefetch.status()));
+    await app.evaluate(({ BrowserWindow }, data) => {
+      BrowserWindow.getAllWindows()[0].webContents.send("prefetch:progress", {
+        ...data,
+        localAnalysisCompleted: { model: "d1:2b", count: 1 },
+      });
+    }, progress);
+    await expect(status).toHaveText("d1:2b classified 1 message locally.");
+    await provider.selectOption("tev1:latest");
+    await expect(status).toHaveCount(0);
+  } finally {
+    await closeApp(app);
+  }
+});
+
 test("OpenCode drafts use the main process key without exposing it to General", async ({}, testInfo) => {
   const app = await launchDemo(testInfo, true);
   try {

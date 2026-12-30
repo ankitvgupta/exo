@@ -1425,6 +1425,7 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
                   ].map(({ key, label, description }) => {
                     const provider = featureProviders[key] ?? "anthropic";
                     const localModel = key === "analysis" ? localAnalysisModel : undefined;
+                    const completed = prefetchProgress.localAnalysisCompleted;
                     // The Agent Drafter row doubles as the background-agent runtime
                     // picker: OpenCode/Hostler route background drafts to that agent
                     // provider (backgroundAgentProvider, model configured in the
@@ -1574,6 +1575,15 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
                             preferences and doesn’t generate a reason. Choose your saved provider (
                             {provider === "anthropic" ? "Anthropic" : "Ollama Cloud"}) to use your
                             previous settings again.
+                          </p>
+                        )}
+                        {completed && localModel === completed.model && (
+                          <p
+                            role="status"
+                            className="mt-1 text-xs text-green-700 dark:text-green-300"
+                          >
+                            {completed.model} classified {completed.count}{" "}
+                            {completed.count === 1 ? "message" : "messages"} locally.
                           </p>
                         )}
                         {isBackgroundAgentRow &&
