@@ -60,11 +60,14 @@ async function checkSelection(run: () => Promise<unknown>): Promise<void> {
   });
   _setClientForTesting(client);
   let stopped = false;
+  const env = process.env;
   try {
+    process.env = { ...env, EXO_DEMO_MODE: "false", EXO_TEST_MODE: "false" };
     await run();
   } catch (error) {
     stopped = error === blocked;
   } finally {
+    process.env = env;
     _setClientForTesting(null);
   }
   expect(stopped).toBe(true);
