@@ -299,6 +299,20 @@ export const MODEL_TIERS = ["haiku", "sonnet", "opus"] as const;
 export const ModelTierSchema = z.enum(["haiku", "sonnet", "opus"]);
 export type ModelTier = z.infer<typeof ModelTierSchema>;
 
+export const LocalAnalysisModelSchema = z.enum(["tev1:latest", "d1:2b"]);
+export type LocalAnalysisModel = z.infer<typeof LocalAnalysisModelSchema>;
+export type LocalAnalysisRun = {
+  model: LocalAnalysisModel;
+  lastRequest: {
+    method: string;
+    hostname: string;
+    port: number;
+    path: string;
+    statusCode: number;
+    durationMs: number;
+  };
+};
+
 // Centralized mapping from tier to model ID. Update these when new model versions ship.
 // Opus uses the non-date-stamped alias because no pinned snapshot is available yet for 4.6.
 // Pin to a date-stamped ID (e.g. "claude-opus-4-6-YYYYMMDD") once Anthropic publishes one.
@@ -422,6 +436,7 @@ export const ConfigSchema = z.object({
   // via getModelIdForFeature(). Kept in the schema so existing config files parse without error.
   model: z.string().default("claude-sonnet-4-20250514"),
   modelConfig: ModelConfigSchema.optional(),
+  localAnalysisModel: LocalAnalysisModelSchema.optional(),
   dryRun: z.boolean().default(false),
   anthropicApiKey: z.string().optional(),
   analysisPrompt: z.string().default(DEFAULT_ANALYSIS_PROMPT),
@@ -550,6 +565,7 @@ export const ConfigSchema = z.object({
 });
 
 export type Config = z.infer<typeof ConfigSchema>;
+export type SettingsSnapshot = Config & { readonly hasAnthropicKey: boolean };
 
 /**
  * Resolve the Ollama Cloud config the agent framework should use, or `undefined`

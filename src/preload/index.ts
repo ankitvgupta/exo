@@ -501,6 +501,7 @@ const api = {
   prefetch: {
     status: (): Promise<unknown> => ipcRenderer.invoke("prefetch:status"),
     processAll: (): Promise<unknown> => ipcRenderer.invoke("prefetch:process-all"),
+    retryAnalysis: (): Promise<unknown> => ipcRenderer.invoke("prefetch:retry-analysis"),
     queueEmails: (emailIds: string[]): Promise<unknown> =>
       ipcRenderer.invoke("prefetch:queue-emails", { emailIds }),
     clear: (): Promise<unknown> => ipcRenderer.invoke("prefetch:clear"),

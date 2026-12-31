@@ -1,7 +1,13 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { threadQueryOptions } from "../utils/thread-query";
 import React, { useEffect, useRef, useCallback, useMemo, memo } from "react";
-import type { InboxDensity, SnoozedEmail, DashboardEmail, LocalDraft } from "../../shared/types";
+import type {
+  InboxDensity,
+  SnoozedEmail,
+  DashboardEmail,
+  LocalDraft,
+  IpcResponse,
+} from "../../shared/types";
 import { useAppStore, useSplitFilteredThreads, type EmailThread } from "../store";
 import { EmailRow } from "./EmailRow";
 import { DraftRow } from "./DraftRow";
@@ -742,6 +748,28 @@ function EmailListImpl() {
 
       {/* Split tabs - hidden in Sent view since sub-tabs are inbox-specific */}
       {!isSentView && <SplitTabs />}
+      {!isSentView && prefetchProgress.localAnalysisError && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-3 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200"
+        >
+          <span>Local triage is unavailable. Some emails haven’t been analyzed.</span>
+          <button
+            type="button"
+            className="shrink-0 font-medium underline"
+            onClick={async () => {
+              try {
+                const result: IpcResponse<void> = await window.api.prefetch.retryAnalysis();
+                if (!result.success) useAppStore.getState().setError(result.error);
+              } catch {
+                useAppStore.getState().setError("Could not retry local triage.");
+              }
+            }}
+          >
+            Retry triage
+          </button>
+        </div>
+      )}
 
       {/* Initial sync progress bar */}
       {isInitialSyncing && (

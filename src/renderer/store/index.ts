@@ -16,6 +16,7 @@ import type {
   ScheduledMessageStats,
   SendMessageOptions,
   LocalDraft,
+  LocalAnalysisRun,
 } from "../../shared/types";
 import { threadMatchesSplit as threadMatchesSplitShared } from "../utils/split-conditions";
 import type {
@@ -115,6 +116,8 @@ export type AgentDraftItem = {
 
 // Prefetch progress
 export type PrefetchProgress = {
+  localAnalysisError?: string;
+  localAnalysisCompleted?: LocalAnalysisRun & { count: number };
   status: "idle" | "running" | "error";
   queueLength: number;
   currentTask?: {

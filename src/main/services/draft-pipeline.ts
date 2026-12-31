@@ -5,13 +5,13 @@
  * Centralizes: email lookup → auto-analysis → style context → prompt
  * assembly → DraftGenerator call → DB save.
  */
-import { getEmail, saveAnalysis } from "../db";
+import { getEmail } from "../db";
 import { saveDraftAndSync } from "./gmail-draft-sync";
 import { getConfig, getFeatureModelConfig } from "../ipc/settings.ipc";
 import { getEmailSyncService } from "../ipc/sync.ipc";
 import { buildStyleContext } from "./style-profiler";
 import { buildMemoryContext } from "./memory-context";
-import { EmailAnalyzer } from "./email-analyzer";
+import { analyzeInboxEmail } from "./analyze-inbox-email";
 import { DraftGenerator } from "./draft-generator";
 import { getAccounts } from "../db";
 import { DEFAULT_STYLE_PROMPT } from "../../shared/types";
@@ -138,14 +138,7 @@ export async function generateDraftForEmail(
 
   // Auto-analyze if not already done (e.g. freshly synced email)
   if (!email.analysis) {
-    const analysisConfig = getFeatureModelConfig("analysis");
-    const analyzer = new EmailAnalyzer(
-      analysisConfig.model,
-      config.analysisPrompt ?? undefined,
-      analysisConfig.provider,
-    );
-    const analysisResult = await analyzer.analyze(emailForDraft);
-    saveAnalysis(emailId, analysisResult.needs_reply, analysisResult.reason);
+    const analysisResult = await analyzeInboxEmail(email, "draft");
     email.analysis = {
       needsReply: analysisResult.needs_reply,
       reason: analysisResult.reason,

@@ -22,7 +22,7 @@
     "build": "electron-vite build && npm run build:worker",
     "preview": "electron-vite preview",
     "ensure-native": "./scripts/ensure-native-modules.sh",
-    "postinstall": "electron-builder install-app-deps",
+    "postinstall": "install-electron && electron-builder install-app-deps",
     "pack": "electron-builder --dir",
     "dist": "electron-builder",
     "release": "npm run build && electron-builder --publish always",

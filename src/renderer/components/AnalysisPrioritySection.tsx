@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import type { DashboardEmail } from "../../shared/types";
 
 // Binary classification options: Priority (needs reply) vs Other.
@@ -19,7 +19,7 @@ export function AnalysisPrioritySection({
   onAnalysisUpdated,
 }: {
   email: DashboardEmail;
-  onAnalysisUpdated: (newNeedsReply: boolean) => void;
+  onAnalysisUpdated: (analysis: NonNullable<DashboardEmail["analysis"]>) => void;
 }) {
   const analysis = email.analysis!;
   const current = currentValue(analysis);
@@ -28,15 +28,10 @@ export function AnalysisPrioritySection({
   const [selectedValue, setSelectedValue] = useState<OptionValue>(current);
   const [reason, setReason] = useState("");
   const [isSaving, setIsSaving] = useState(false);
-
-  // Reset state when email changes
-  useEffect(() => {
-    setIsEditing(false);
-    setSelectedValue(currentValue(analysis));
-    setReason("");
-  }, [email.id]);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const handleSave = async () => {
+    if (isSaving) return;
     const option = OPTIONS.find((o) => o.value === selectedValue);
     if (!option || selectedValue === current) {
       setIsEditing(false);
@@ -44,17 +39,22 @@ export function AnalysisPrioritySection({
     }
 
     setIsSaving(true);
+    setSaveError(null);
     try {
-      await window.api.analysis.overridePriority(
+      const result = await window.api.analysis.overridePriority(
         email.id,
         option.needsReply,
         reason.trim() || undefined,
       );
-      onAnalysisUpdated(option.needsReply);
+      if (!result.success) {
+        setSaveError(result.error || "Failed to save classification.");
+        return;
+      }
+      onAnalysisUpdated(result.data.analysis);
       setIsEditing(false);
       setReason("");
     } catch (err) {
-      console.error("Failed to override classification:", err);
+      setSaveError(err instanceof Error ? err.message : "Failed to save classification.");
     } finally {
       setIsSaving(false);
     }
@@ -73,10 +73,15 @@ export function AnalysisPrioritySection({
           >
             {analysis.needsReply ? "Priority" : "Other"}
           </span>
-          <span className="text-gray-300 dark:text-gray-600">·</span>
+          {analysis.reason && <span className="text-gray-300 dark:text-gray-600">·</span>}
           <span className="text-gray-400 dark:text-gray-500 flex-1">{analysis.reason}</span>
           <button
-            onClick={() => setIsEditing(true)}
+            onClick={() => {
+              setSelectedValue(current);
+              setReason("");
+              setSaveError(null);
+              setIsEditing(true);
+            }}
             className="text-xs text-gray-400 hover:text-blue-500 dark:hover:text-blue-400 transition-colors"
           >
             Change
@@ -125,7 +130,7 @@ export function AnalysisPrioritySection({
                   setReason("");
                 }
               }}
-              placeholder="Reason (optional) — helps improve future classification"
+              placeholder="Reason for this change (optional)"
               className="w-full px-3 py-1.5 text-xs rounded border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-200 placeholder-gray-400 dark:placeholder-gray-500 focus:outline-none focus:ring-1 focus:ring-blue-400"
               autoFocus
             />
@@ -149,6 +154,11 @@ export function AnalysisPrioritySection({
               </button>
             </div>
           </>
+        )}
+        {saveError && (
+          <p role="alert" className="text-xs text-red-600 dark:text-red-400">
+            {saveError}
+          </p>
         )}
         {selectedValue === current && (
           <div className="flex justify-end">

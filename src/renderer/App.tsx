@@ -1,6 +1,7 @@
 import { useEffect, useState, useCallback, useRef, useMemo, memo } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useQuery } from "@tanstack/react-query";
+import { z } from "zod";
 import {
   useAppStore,
   useThreadedEmails,
@@ -1065,10 +1066,17 @@ export default function App() {
       }
     });
 
-    // Listen for prefetch progress updates (lightweight — no email list re-render)
+    let acceptInitialPrefetchStatus = true;
     window.api.prefetch.onProgress((progress: PrefetchProgress) => {
+      acceptInitialPrefetchStatus = false;
       setPrefetchProgress(progress);
     });
+    window.api.prefetch
+      .status()
+      .then((result: IpcResponse<PrefetchProgress>) => {
+        if (acceptInitialPrefetchStatus && result.success) setPrefetchProgress(result.data);
+      })
+      .catch((error: unknown) => console.error("Could not load prefetch status:", error));
 
     // Listen for emails being analyzed — buffered
     window.api.prefetch.onEmailAnalyzed((email: DashboardEmail) => {
@@ -1081,17 +1089,9 @@ export default function App() {
     // Listen for prompt changes — clear stale analysis/draft data from UI.
     // Batched via buffer to avoid N individual re-renders.
     window.api.settings.onPromptsChanged((data: unknown) => {
-      const {
-        analysisChanged,
-        draftChanged,
-        archiveReadyChanged: _archiveReadyChanged,
-        agentDrafterChanged,
-      } = data as {
-        analysisChanged: boolean;
-        draftChanged: boolean;
-        archiveReadyChanged: boolean;
-        agentDrafterChanged: boolean;
-      };
+      const { analysisChanged, draftsCleared } = z
+        .object({ analysisChanged: z.boolean(), draftsCleared: z.boolean() })
+        .parse(data);
       const emails = useAppStore.getState().emails;
       const batch: { emailId: string; changes: Partial<DashboardEmail> }[] = [];
       for (const email of emails) {
@@ -1099,7 +1099,7 @@ export default function App() {
         if (analysisChanged && email.analysis) {
           updates.analysis = undefined;
         }
-        if ((analysisChanged || draftChanged || agentDrafterChanged) && email.draft) {
+        if (draftsCleared && email.draft) {
           // Only clear AI-generated drafts, not user-edited ones
           if (email.draft.status === "pending") {
             updates.draft = undefined;
@@ -1347,6 +1347,7 @@ export default function App() {
 
     // Cleanup listeners and pending buffer flushes on unmount
     return () => {
+      acceptInitialPrefetchStatus = false;
       cancelPendingFlush();
       window.api.sync.removeAllListeners();
       window.api.prefetch.removeAllListeners();

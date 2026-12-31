@@ -2,6 +2,7 @@
   "name": "mail-ext-web-search",
   "version": "1.0.0",
   "description": "Search the web for information about email senders",
+  "type": "module",
   "main": "./src/index.ts",
   "mailExtension": {
     "id": "web-search",

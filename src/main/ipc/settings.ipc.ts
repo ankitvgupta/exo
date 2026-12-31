@@ -2,12 +2,14 @@ import { ipcMain, nativeTheme, BrowserWindow, shell, dialog } from "electron";
 import Store from "electron-store";
 import {
   type Config,
+  type SettingsSnapshot,
   type EAConfig,
   type IpcResponse,
   type ThemePreference,
   type ModelConfig,
   type ModelTier,
   type LlmProvider,
+  LocalAnalysisModelSchema,
   type SenderLookupProvider,
   DEFAULT_ANALYSIS_PROMPT,
   DEFAULT_DRAFT_PROMPT,
@@ -23,7 +25,6 @@ import {
   DEFAULT_OLLAMA_MODEL,
   DEFAULT_HOSTLER_HARNESS,
 } from "../../shared/types";
-import { resetAnalyzer } from "./analysis.ipc";
 import { resetArchiveReadyAnalyzer } from "./archive-ready.ipc";
 import {
   resetClient,
@@ -32,6 +33,7 @@ import {
   getCallHistory,
 } from "../services/llm-service";
 import { prefetchService } from "../services/prefetch-service";
+import { localOllamaRuntime } from "../services/local-ollama-runtime";
 import { agentCoordinator } from "../agents/agent-coordinator";
 import {
   getSenderProfile,
@@ -100,6 +102,10 @@ function getStore(): Store<{ config: Config }> {
     });
   }
   return _store;
+}
+
+export function resolveAgentAnthropicKey(config: Config): string | undefined {
+  return config.anthropicApiKey || process.env.ANTHROPIC_API_KEY || undefined;
 }
 
 export function getConfig(): Config {
@@ -193,17 +199,19 @@ export function getModelIdForFeature(feature: keyof ModelConfig): string {
  * key at all, and silently falling back would just produce an AuthError.
  */
 export function getSenderLookupConfig(): {
+  enabled: boolean;
   provider: SenderLookupProvider;
   exaApiKey: string;
   anthropicConfigured: boolean;
 } {
   const config = getConfig();
   return {
+    enabled: config.enableSenderLookup ?? true,
     provider: config.senderLookupProvider ?? "anthropic",
     exaApiKey: config.exaApiKey ?? "",
     // process.env fallback covers dev (.env) and packaged builds where the
     // SDK reads ANTHROPIC_API_KEY directly. Same lookup the LLM service uses.
-    anthropicConfigured: Boolean(config.anthropicApiKey || process.env.ANTHROPIC_API_KEY),
+    anthropicConfigured: Boolean(resolveAgentAnthropicKey(config)),
   };
 }
 
@@ -243,7 +251,7 @@ export function getBackgroundAgentProviderId(): string {
   const config = getConfig();
   const resolved = resolveBackgroundAgentProviderId(config);
   if (resolved === "opencode") {
-    const hasAnthropic = Boolean(config.anthropicApiKey || process.env.ANTHROPIC_API_KEY);
+    const hasAnthropic = Boolean(resolveAgentAnthropicKey(config));
     const hasOllama = Boolean(config.ollamaCloud?.apiKey);
     if (!hasAnthropic && !hasOllama) return DEFAULT_BACKGROUND_AGENT_PROVIDER;
   }
@@ -338,9 +346,13 @@ export function registerSettingsIpc(): void {
   );
 
   // Get current config
-  ipcMain.handle("settings:get", async (): Promise<IpcResponse<Config>> => {
+  ipcMain.handle("settings:get", async (): Promise<IpcResponse<SettingsSnapshot>> => {
     try {
-      return { success: true, data: getConfig() };
+      const config = getConfig();
+      return {
+        success: true,
+        data: { ...config, hasAnthropicKey: Boolean(resolveAgentAnthropicKey(config)?.trim()) },
+      };
     } catch (error) {
       return {
         success: false,
@@ -352,6 +364,12 @@ export function registerSettingsIpc(): void {
   // Update config
   ipcMain.handle("settings:set", async (_, config: Partial<Config>): Promise<IpcResponse<void>> => {
     try {
+      if (
+        config.localAnalysisModel !== undefined &&
+        !LocalAnalysisModelSchema.safeParse(config.localAnalysisModel).success
+      ) {
+        return { success: false, error: "Unsupported local analysis model" };
+      }
       const currentConfig = getConfig();
       // Shallow-merge most fields. Deep-merge ollamaCloud so partial updates from
       // different UIs don't clobber each other — ExtensionsTab writes
@@ -419,6 +437,13 @@ export function registerSettingsIpc(): void {
         };
       }
       getStore().set("config", newConfig);
+      if (currentConfig.localAnalysisModel !== newConfig.localAnalysisModel) {
+        if (newConfig.localAnalysisModel === undefined) localOllamaRuntime.stop();
+        else localOllamaRuntime.invalidate();
+        prefetchService
+          .analysisProviderChanged(currentConfig.localAnalysisModel === undefined)
+          .catch((err) => log.error({ err }, "[Prefetch] Failed to queue pending analysis"));
+      }
 
       // If githubToken changed, propagate to auto-updater immediately
       if ("githubToken" in config) {
@@ -569,10 +594,10 @@ export function registerSettingsIpc(): void {
         "modelConfig" in config ||
         "anthropicApiKey" in config ||
         "ollamaCloud" in config ||
-        "featureProviders" in config
+        "featureProviders" in config ||
+        "localAnalysisModel" in config
       ) {
         resetClient();
-        resetAnalyzer();
         resetArchiveReadyAnalyzer();
         prefetchService.reset();
       }
@@ -734,10 +759,14 @@ export function registerSettingsIpc(): void {
             : currentAgentDrafter;
 
         // Detect which prompts actually changed
-        const analysisChanged = newAnalysis !== currentAnalysis;
-        const draftChanged = newDraft !== currentDraft;
+        const analysisChanged =
+          currentConfig.localAnalysisModel === undefined && newAnalysis !== currentAnalysis;
+        const autoDraftEnabled = currentConfig.autoDraft?.enabled !== false;
+        const draftChanged = autoDraftEnabled && newDraft !== currentDraft;
         const archiveReadyChanged = newArchiveReady !== currentArchiveReady;
-        const agentDrafterChanged = newAgentDrafter !== currentAgentDrafter;
+        const agentDrafterChanged = autoDraftEnabled && newAgentDrafter !== currentAgentDrafter;
+        const draftsCleared =
+          (autoDraftEnabled && analysisChanged) || draftChanged || agentDrafterChanged;
 
         // Store clean prompts (without format suffixes — those are appended at runtime)
         if (analysisPrompt !== undefined) updates.analysisPrompt = newAnalysis;
@@ -754,40 +783,25 @@ export function registerSettingsIpc(): void {
 
         // Cancel running agent drafts FIRST so in-flight saveDraft messages
         // don't overwrite the cleared state below
-        if (analysisChanged || draftChanged || agentDrafterChanged) {
+        if (draftsCleared) {
           agentCoordinator.cancelByPrefix("auto-draft-");
+          const { draftsCleared: cleared, tracesCleared } = clearInboxPendingDraftsAndTraces();
+          log.info(
+            `[Settings] Prompt changed — cleared ${cleared} pending drafts, ${tracesCleared} agent traces`,
+          );
         }
 
         // Clear stale data for changed prompts (inbox only — archived emails don't need re-processing)
         if (analysisChanged) {
           const cleared = clearInboxAnalyses();
           log.info(`[Settings] Analysis prompt changed — cleared ${cleared} inbox analyses`);
-          // Drafts depend on analysis context, so clear them too (with their agent traces)
-          const { draftsCleared: clearedDrafts, tracesCleared: clearedTraces } =
-            clearInboxPendingDraftsAndTraces();
-          log.info(
-            `[Settings] Also cleared ${clearedDrafts} pending drafts, ${clearedTraces} agent traces (depend on analysis)`,
-          );
-          // Archive-ready depends on analysis too
-          const clearedArchive = clearInboxArchiveReady();
-          log.info(`[Settings] Also cleared ${clearedArchive} inbox archive-ready results`);
-        } else {
-          if (draftChanged || agentDrafterChanged) {
-            const { draftsCleared: cleared, tracesCleared } = clearInboxPendingDraftsAndTraces();
-            log.info(
-              `[Settings] ${agentDrafterChanged ? "Agent drafter" : "Draft"} prompt changed — cleared ${cleared} pending drafts, ${tracesCleared} agent traces`,
-            );
-          }
-          if (archiveReadyChanged) {
-            const cleared = clearInboxArchiveReady();
-            log.info(
-              `[Settings] Archive-ready prompt changed — cleared ${cleared} inbox archive-ready results`,
-            );
-          }
+        }
+        if (analysisChanged || archiveReadyChanged) {
+          const cleared = clearInboxArchiveReady();
+          log.info(`[Settings] Prompt changed — cleared ${cleared} inbox archive-ready results`);
         }
 
         // Reset service instances to pick up new prompts
-        resetAnalyzer();
         resetArchiveReadyAnalyzer();
 
         const anyChanged =
@@ -803,6 +817,7 @@ export function registerSettingsIpc(): void {
           for (const win of BrowserWindow.getAllWindows()) {
             win.webContents.send("prompts:changed", {
               analysisChanged,
+              draftsCleared,
               draftChanged,
               archiveReadyChanged,
               agentDrafterChanged,

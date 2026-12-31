@@ -17,6 +17,7 @@ export interface WebSearchProviderDeps {
    * swallow, leaving the user with a silently broken lookup).
    */
   getSearchConfig: () => {
+    enabled: boolean;
     provider: SenderLookupProvider;
     exaApiKey: string;
     anthropicConfigured: boolean;
@@ -468,8 +469,9 @@ export function createWebSearchProvider(
       }
 
       try {
-        const searchQuery = buildSearchQuery(senderName, realSenderEmail);
         const searchConfig = deps.getSearchConfig();
+        if (!searchConfig.enabled) return null;
+        const searchQuery = buildSearchQuery(senderName, realSenderEmail);
 
         // Resolve the backend. Exa is gated on an API key being present —
         // without one we'd fail at request time. The Anthropic fallback is

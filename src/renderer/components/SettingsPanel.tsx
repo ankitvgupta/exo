@@ -11,12 +11,14 @@ import {
   MODEL_TIERS,
   MODEL_TIER_LABELS,
   type EAConfig,
-  type Config,
+  type SettingsSnapshot,
   type InboxDensity,
   type Signature,
   type McpServerConfig,
   type ModelConfig,
   type ModelTier,
+  LocalAnalysisModelSchema,
+  type LocalAnalysisModel,
   type CliToolConfig,
   LLM_PROVIDERS,
   type LlmProvider,
@@ -25,6 +27,7 @@ import {
   DEFAULT_OLLAMA_MODEL,
   DEFAULT_BACKGROUND_AGENT_PROVIDER,
   resolveBackgroundAgentProviderId,
+  resolveAgentOllamaConfig,
   applyAgentDrafterSelection,
   isAgentRuntimeAvailable,
   type BlockedSender,
@@ -102,7 +105,9 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
     useState<SenderLookupProvider>("anthropic");
   const [exaApiKey, setExaApiKey] = useState("");
   const [syncDraftsToGmail, setSyncDraftsToGmail] = useState(false);
+  const [autoDraftEnabled, setAutoDraftEnabled] = useState(false);
   const [modelConfig, setModelConfig] = useState<ModelConfig>(DEFAULT_MODEL_CONFIG);
+  const [localAnalysisModel, setLocalAnalysisModel] = useState<LocalAnalysisModel>();
   const [featureProviders, setFeatureProviders] = useState<Record<string, LlmProvider>>({});
   const [ollamaModels, setOllamaModels] = useState<Record<string, string>>({});
   const [isSavingGeneral, setIsSavingGeneral] = useState(false);
@@ -221,10 +226,10 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
     isFetchedAfterMount: generalConfigFresh,
   } = useQuery({
     queryKey: ["general-config"],
-    queryFn: async () => {
+    queryFn: async (): Promise<SettingsSnapshot> => {
       const result = await window.api.settings.get();
       if (result.success) {
-        return result.data as Config;
+        return result.data;
       }
       throw new Error(result.error);
     },
@@ -245,6 +250,16 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
   });
   const opencodeRuntimeAvailable = isAgentRuntimeAvailable("opencode", runtimeGates);
   const hostlerRuntimeAvailable = isAgentRuntimeAvailable("hostler", runtimeGates);
+  const hasDrafterKey = Boolean(
+    generalConfig?.hasAnthropicKey ||
+    resolveAgentOllamaConfig({ featureProviders, ollamaCloud: generalConfig?.ollamaCloud }),
+  );
+  const drafterConfigured =
+    hasDrafterKey ||
+    (effectiveBackgroundProvider === DEFAULT_BACKGROUND_AGENT_PROVIDER &&
+      claudeAuthStatus === "authenticated") ||
+    (effectiveBackgroundProvider !== DEFAULT_BACKGROUND_AGENT_PROVIDER &&
+      effectiveBackgroundProvider !== "opencode");
 
   useEffect(() => {
     if (prompts) {
@@ -288,7 +303,9 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
       setSenderLookupProvider(generalConfig.senderLookupProvider ?? "anthropic");
       setExaApiKey(generalConfig.exaApiKey ?? "");
       setSyncDraftsToGmail(generalConfig.syncDraftsToGmail ?? false);
+      setAutoDraftEnabled(generalConfig.autoDraft?.enabled !== false);
       setModelConfig({ ...DEFAULT_MODEL_CONFIG, ...generalConfig.modelConfig });
+      setLocalAnalysisModel(generalConfig.localAnalysisModel);
       setFeatureProviders(generalConfig.featureProviders ?? {});
       const ollamaFeatureModels = generalConfig.ollamaCloud?.featureModels;
       if (ollamaFeatureModels) {
@@ -356,9 +373,16 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
     return cleanup;
   }, []);
 
-  // Check Claude CLI availability and auth status when Agents tab is shown.
+  const checkClaudeLogin =
+    activeTab === "agents" ||
+    (activeTab === "general" &&
+      generalConfigFresh &&
+      generalConfig?.autoDraft?.enabled === false &&
+      !hasDrafterKey &&
+      effectiveBackgroundProvider === DEFAULT_BACKGROUND_AGENT_PROVIDER);
   useEffect(() => {
-    if (activeTab !== "agents") return;
+    if (!checkClaudeLogin) return;
+    let current = true;
     setClaudeAuthStatus("checking");
     (
       window.api.agent.claudeAuthStatus() as Promise<{
@@ -367,6 +391,7 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
       }>
     )
       .then((result) => {
+        if (!current) return;
         if (result.success && result.data) {
           setClaudeCliAvailable(result.data.cliAvailable);
           setClaudeAuthStatus(result.data.authenticated ? "authenticated" : "not_authenticated");
@@ -377,10 +402,14 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
         }
       })
       .catch(() => {
+        if (!current) return;
         setClaudeCliAvailable(false);
         setClaudeAuthStatus("not_authenticated");
       });
-  }, [activeTab]);
+    return () => {
+      current = false;
+    };
+  }, [checkClaudeLogin]);
 
   // Fetch calendar list when Calendar tab is shown
   useEffect(() => {
@@ -451,6 +480,10 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
   };
 
   const handleSaveGeneral = async () => {
+    if (autoDraftEnabled && generalConfig?.autoDraft?.enabled === false && !drafterConfigured) {
+      setGeneralSaveResult("Configure the Agent Drafter before enabling automatic drafts.");
+      return;
+    }
     setIsSavingGeneral(true);
     setGeneralSaveResult(null);
     try {
@@ -459,7 +492,9 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
         senderLookupProvider,
         exaApiKey: exaApiKey || undefined,
         syncDraftsToGmail,
+        autoDraft: { enabled: autoDraftEnabled },
         modelConfig,
+        localAnalysisModel,
         featureProviders,
         backgroundAgentProvider,
         // Only send featureModels here — apiKey and defaultModel are owned by the
@@ -1389,6 +1424,9 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
                     },
                   ].map(({ key, label, description }) => {
                     const provider = featureProviders[key] ?? "anthropic";
+                    const localModel = key === "analysis" ? localAnalysisModel : undefined;
+                    const completed = prefetchProgress.localAnalysisCompleted;
+                    const request = completed?.lastRequest;
                     // The Agent Drafter row doubles as the background-agent runtime
                     // picker: OpenCode/Hostler route background drafts to that agent
                     // provider (backgroundAgentProvider, model configured in the
@@ -1417,9 +1455,20 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
                           </div>
                           <div className="flex items-center gap-2">
                             <select
-                              value={externalRuntime ? backgroundAgentProvider : provider}
+                              disabled={!generalConfigFresh}
+                              value={
+                                localModel ?? (externalRuntime ? backgroundAgentProvider : provider)
+                              }
                               onChange={(e) => {
                                 const p = e.target.value;
+                                if (key === "analysis") {
+                                  const local = LocalAnalysisModelSchema.safeParse(p);
+                                  if (local.success) {
+                                    setLocalAnalysisModel(local.data);
+                                    return;
+                                  }
+                                  setLocalAnalysisModel(undefined);
+                                }
                                 if (isBackgroundAgentRow) {
                                   const sel = applyAgentDrafterSelection(p);
                                   if (!sel) return;
@@ -1449,6 +1498,12 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
                               {(key !== "senderLookup" || senderLookupProvider === "exa") && (
                                 <option value="ollama-cloud">Ollama Cloud</option>
                               )}
+                              {key === "analysis" &&
+                                LocalAnalysisModelSchema.options.map((model) => (
+                                  <option key={model} value={model}>
+                                    Local · {model}
+                                  </option>
+                                ))}
                               {isBackgroundAgentRow && (
                                 <>
                                   <option value="opencode" disabled={!opencodeRuntimeAvailable}>
@@ -1471,7 +1526,7 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
                                 </>
                               )}
                             </select>
-                            {externalRuntime ? (
+                            {localModel ? null : externalRuntime ? (
                               <button
                                 type="button"
                                 onClick={() => setActiveTab("extensions")}
@@ -1511,6 +1566,43 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
                             )}
                           </div>
                         </div>
+                        {localModel && (
+                          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                            This model handles email triage for all accounts, not drafts or sender
+                            lookup. Install Ollama and the supported model separately. On first use,
+                            Exo reuses Ollama at 127.0.0.1:11434 or starts the installed CLI if the
+                            service isn’t running. It won’t install software, download models, or
+                            fall back to the cloud. Local triage ignores custom prompts and learned
+                            preferences and doesn’t generate a reason. Choose your saved provider (
+                            {provider === "anthropic" ? "Anthropic" : "Ollama Cloud"}) to use your
+                            previous settings again.
+                          </p>
+                        )}
+                        {completed && localModel === completed.model && (
+                          <div className="mt-1 text-xs">
+                            <p role="status" className="text-green-700 dark:text-green-300">
+                              {completed.model} classified {completed.count}{" "}
+                              {completed.count === 1 ? "message" : "messages"} locally.
+                            </p>
+                            {request && (
+                              <details className="text-gray-600 dark:text-gray-300">
+                                <summary className="w-fit cursor-pointer rounded-sm py-1 font-medium hover:underline focus-visible:outline-offset-2">
+                                  Last local request ·{" "}
+                                  {request.durationMs < 1000
+                                    ? `${request.durationMs} ms`
+                                    : `${(request.durationMs / 1000).toFixed(2)} s`}
+                                </summary>
+                                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 rounded-md bg-gray-50 px-2 py-1.5 dark:bg-gray-800">
+                                  <code className="break-all">
+                                    {request.method} {request.hostname}:{request.port}
+                                    {request.path}
+                                  </code>
+                                  <span>HTTP {request.statusCode}</span>
+                                </div>
+                              </details>
+                            )}
+                          </div>
+                        )}
                         {isBackgroundAgentRow &&
                           effectiveBackgroundProvider !== backgroundAgentProvider && (
                             <p className="text-xs text-amber-600 dark:text-amber-400 mt-1">
@@ -1530,6 +1622,25 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
                               drafts through them.
                             </p>
                           )}
+                        {isBackgroundAgentRow && (
+                          <label className="mt-2 flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+                            <input
+                              type="checkbox"
+                              checked={autoDraftEnabled}
+                              disabled={
+                                !generalConfigFresh || (!autoDraftEnabled && !drafterConfigured)
+                              }
+                              onChange={(event) => setAutoDraftEnabled(event.currentTarget.checked)}
+                            />
+                            Automatically draft replies to Priority emails
+                          </label>
+                        )}
+                        {isBackgroundAgentRow && !autoDraftEnabled && !drafterConfigured && (
+                          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                            Configure Anthropic in Agents or connect Ollama Cloud in Extensions and
+                            select it for both Agent Drafter and Agent Chat.
+                          </p>
+                        )}
                       </div>
                     );
                   })}
@@ -2304,9 +2415,8 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
                     </button>
                   </div>
                   <p className="text-xs text-gray-500 dark:text-gray-400 mb-2">
-                    Each email is categorized as PRIORITY (needs a reply) or OTHER. Customize the
-                    rules below to control how emails are triaged. The required output format is
-                    handled automatically.
+                    Cloud analysis uses these rules to classify emails as Priority or Other. They
+                    remain saved but do not affect an installed local decision model.
                   </p>
                   <textarea
                     value={analysisPrompt}
@@ -2373,11 +2483,20 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
                           setIsRerunningAll(false);
                         }
                       }}
-                      disabled={isRerunningAll}
+                      disabled={
+                        isRerunningAll ||
+                        !generalConfigFresh ||
+                        generalConfig?.autoDraft?.enabled === false
+                      }
                       className="px-4 py-1.5 bg-orange-500 dark:bg-orange-600 text-white text-sm font-medium rounded-lg hover:bg-orange-600 dark:hover:bg-orange-700 transition-colors disabled:opacity-50"
                     >
                       {isRerunningAll ? "Rerunning..." : "Rerun All Drafts"}
                     </button>
+                    {generalConfig?.autoDraft?.enabled === false && (
+                      <p className="text-sm text-gray-500 dark:text-gray-400">
+                        Enable automatic drafts in General settings to rerun drafts.
+                      </p>
+                    )}
                     {rerunResult && (
                       <p
                         className={`text-sm ${rerunResult.startsWith("Error") ? "text-red-600 dark:text-red-400" : "text-green-600 dark:text-green-400"}`}
@@ -2678,6 +2797,19 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
                     {prefetchProgress.queueLength} items in queue
                   </span>
                 </div>
+
+                {prefetchProgress.localAnalysisError && (
+                  <p role="alert" className="mb-4 text-sm text-amber-700 dark:text-amber-300">
+                    {prefetchProgress.localAnalysisError} Unprocessed emails remain unanalyzed.{" "}
+                    <button
+                      type="button"
+                      className="underline"
+                      onClick={() => void window.api.prefetch.retryAnalysis()}
+                    >
+                      Retry pending work
+                    </button>
+                  </p>
+                )}
 
                 {/* Current task */}
                 {prefetchProgress.currentTask && (

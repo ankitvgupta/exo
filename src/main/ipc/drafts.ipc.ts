@@ -270,10 +270,13 @@ FORMATTING: Write plain text paragraphs separated by blank lines. Do NOT use HTM
   ipcMain.handle(
     "drafts:rerun-all-agents",
     async (): Promise<IpcResponse<{ clearedCount: number }>> => {
-      if (useFakeData) {
-        return { success: false, error: "Agent drafting is not available in demo/test mode" };
-      }
       try {
+        if (getConfig().autoDraft?.enabled === false) {
+          return { success: false, error: "Enable automatic drafts in General settings first." };
+        }
+        if (useFakeData) {
+          return { success: false, error: "Agent drafting is not available in demo/test mode" };
+        }
         // Cancel all in-flight agents before clearing state to prevent them from
         // saving drafts that would overwrite newly-queued agents' results
         agentCoordinator.cancelByPrefix("auto-draft-");

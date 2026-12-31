@@ -74,6 +74,18 @@ export function registerPrefetchIpc(): void {
     }
   });
 
+  ipcMain.handle("prefetch:retry-analysis", async (): Promise<IpcResponse<void>> => {
+    try {
+      await prefetchService.retryLocalAnalysis();
+      return { success: true, data: undefined };
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : "Could not retry local triage.",
+      };
+    }
+  });
+
   // Queue specific emails for processing
   ipcMain.handle(
     "prefetch:queue-emails",

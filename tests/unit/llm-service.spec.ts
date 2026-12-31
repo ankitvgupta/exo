@@ -13,6 +13,7 @@ import type BetterSqlite3 from "better-sqlite3";
 import Anthropic from "@anthropic-ai/sdk";
 import {
   createMessage,
+  withLlmCancellation,
   _setClientForTesting,
   setAnthropicServiceDb,
   getUsageStats,
@@ -174,6 +175,27 @@ test.describe("AnthropicService", () => {
     expect(result.id).toBe("msg_test_123");
     // Should have made 3 calls: 2 failures + 1 success
     expect(calls.length).toBe(3);
+  });
+
+  test("a provider switch cancels analysis retries and nested calls but not other features", async () => {
+    const { client, calls } = createMockClient("rate-limit-then-success");
+    _setClientForTesting(client);
+    const controller = new AbortController();
+    const analysis = withLlmCancellation(controller.signal, async () => {
+      await expect(createMessage(makeTestParams(), { caller: "email-analyzer" })).rejects.toThrow();
+      await expect(
+        createMessage(makeTestParams(), { caller: "draft-edit-learner-consolidate" }),
+      ).rejects.toThrow("provider changed");
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    controller.abort(new Error("provider changed"));
+    await analysis;
+    expect(calls).toHaveLength(1);
+    expect(calls[0].options?.signal).toBe(controller.signal);
+    await expect(createMessage(makeTestParams(), { caller: "drafter" })).resolves.toMatchObject({
+      id: "msg_test_123",
+    });
+    expect(calls).toHaveLength(2);
   });
 
   test("retries on internal server error (up to 3x)", async () => {

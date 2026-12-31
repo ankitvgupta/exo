@@ -3,6 +3,8 @@ import Database from "better-sqlite3";
 import {
   _testSetDatabase,
   saveEmail,
+  saveAnalysis,
+  getPendingInboxAnalysisIds,
   getInboxEmails,
   getEmailsByThread,
   getEmailsByIds,
@@ -55,6 +57,25 @@ function seed(id: string, overrides: Partial<Email> = {}, account = "a") {
     account,
   );
 }
+
+test("local opt-in selects a bounded batch of pending Inbox IDs without scanning archived mail", () => {
+  seed("older", { labelIds: ["INBOX"] });
+  seed("other-account", { labelIds: ["INBOX"] }, "b");
+  seed("no-labels", { labelIds: undefined });
+  seed("sent", { labelIds: ["INBOX", "SENT"] });
+  seed("archived", { labelIds: [] });
+  seed("classified", { labelIds: ["INBOX"] });
+  saveAnalysis("classified", false, "Manual override");
+  db.prepare("UPDATE emails SET fetched_at = 1").run();
+  db.prepare("UPDATE emails SET fetched_at = 2 WHERE id = 'other-account'").run();
+
+  expect(getPendingInboxAnalysisIds(2)).toEqual(["other-account", "no-labels"]);
+  expect(getPendingInboxAnalysisIds(10)).toEqual(["other-account", "no-labels", "older"]);
+  const plan = db.prepare(`EXPLAIN QUERY PLAN ${queries.at(-1)}`).all();
+  expect(plan).toContainEqual(
+    expect.objectContaining({ detail: expect.stringContaining("idx_emails_inbox") }),
+  );
+});
 
 test("draft style looks up SENT headers and returns distinct, account-scoped examples", () => {
   const profiles = db.prepare(`INSERT INTO correspondent_profiles
