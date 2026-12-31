@@ -11,6 +11,10 @@ Install Ollama with native decision support (tested with 0.40.21) and install on
 
 When you switch from cloud to local analysis, Exo queues up to ten of the most recently fetched unclassified Inbox messages across accounts. This initial batch skips sent mail and existing decisions, and doesn’t request drafts, sender lookups or archive checks. If your first sync is still in progress, its normal triage takes precedence. Saving unrelated settings does not repeat this batch.
 
+Saving your preference doesn’t mean a message has been classified yet. Under **Settings → General → Email Analysis**, the model name and count show how many decisions Exo has saved from that initial batch. The time beside **Last local request** is for the most recent successful classification request, not the whole batch. Expand it to see the local address and the HTTP status Ollama returned. Exo keeps these details in memory only. Saving a different model or quitting Exo clears them.
+
+If there’s no count, the batch may still be running or there may have been no eligible messages. Check **Settings → Queue** for errors. Exo hides the count while a local analysis needs a retry, even if it already saved other decisions in the batch.
+
 On the first local analysis, Exo reuses the Ollama service at `127.0.0.1:11434`. If no service is listening there, Exo tries to start one using the already-installed `ollama` CLI. Local analysis uses only that fixed loopback address; it never falls back to another host or a cloud provider.
 
 Automatic startup supports the standard macOS Ollama app, trusted Homebrew Ollama installations, and the conventional Linux system binary. Exo never searches an arbitrary shell `PATH`, opens the desktop app, installs software, or replaces a service on a busy port. It waits up to 15 seconds for the CLI to become ready. Switching away from local analysis or quitting Exo stops only a service Exo launched. If your installation is elsewhere, start it manually. An Exo-launched daemon uses its own runtime home and the existing model store (`OLLAMA_MODELS` if absolute, otherwise `~/.ollama/models`).
