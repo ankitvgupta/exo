@@ -1426,6 +1426,7 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
                     const provider = featureProviders[key] ?? "anthropic";
                     const localModel = key === "analysis" ? localAnalysisModel : undefined;
                     const completed = prefetchProgress.localAnalysisCompleted;
+                    const request = completed?.lastRequest;
                     // The Agent Drafter row doubles as the background-agent runtime
                     // picker: OpenCode/Hostler route background drafts to that agent
                     // provider (backgroundAgentProvider, model configured in the
@@ -1578,13 +1579,29 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
                           </p>
                         )}
                         {completed && localModel === completed.model && (
-                          <p
-                            role="status"
-                            className="mt-1 text-xs text-green-700 dark:text-green-300"
-                          >
-                            {completed.model} classified {completed.count}{" "}
-                            {completed.count === 1 ? "message" : "messages"} locally.
-                          </p>
+                          <div className="mt-1 text-xs">
+                            <p role="status" className="text-green-700 dark:text-green-300">
+                              {completed.model} classified {completed.count}{" "}
+                              {completed.count === 1 ? "message" : "messages"} locally.
+                            </p>
+                            {request && (
+                              <details className="text-gray-600 dark:text-gray-300">
+                                <summary className="w-fit cursor-pointer rounded-sm py-1 font-medium hover:underline focus-visible:outline-offset-2">
+                                  Last local request ·{" "}
+                                  {request.durationMs < 1000
+                                    ? `${request.durationMs} ms`
+                                    : `${(request.durationMs / 1000).toFixed(2)} s`}
+                                </summary>
+                                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 rounded-md bg-gray-50 px-2 py-1.5 dark:bg-gray-800">
+                                  <code className="break-all">
+                                    {request.method} {request.hostname}:{request.port}
+                                    {request.path}
+                                  </code>
+                                  <span>HTTP {request.statusCode}</span>
+                                </div>
+                              </details>
+                            )}
+                          </div>
                         )}
                         {isBackgroundAgentRow &&
                           effectiveBackgroundProvider !== backgroundAgentProvider && (
