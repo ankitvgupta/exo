@@ -236,6 +236,29 @@ Output goes to `scripts/.agentic-runs/<timestamp>-<mode>.{log,md,json}`.
 The agent is sandboxed: only the chrome-devtools MCP is exposed, no
 file or shell access.
 
+### Offline learner selection during diff verification
+
+For a demo diff changing a learner and its selection spec, the verifier can call
+`learner.observe_selection` once, with `{}`. The verifier still has to interact
+with the app and observe browser state. An offline result cannot replace that
+phase or grant a passing verdict.
+
+The isolated operator binds `EXO_LEARNER_SELECTION_SOCKET` to a private Unix
+socket. It authenticates the verifier process and checks the full diff SHA
+against its enrolled checkout. Each call sends a fresh nonce and that SHA; the
+operator dispatches only `node scripts/verify-learner-selection.mjs` in a
+separate unprivileged, network-disabled Linux worker with a read-only reviewed
+checkout, dependencies and `/run/exo-verify/head` (full SHA plus LF). Only
+private `/tmp` is writable. No account, credentials, browser sockets, or
+general command interface belong in the worker.
+
+The four tests call the public learners with fictional data. Two supply a
+fictional extraction before the measured call. Each target request stops at
+the SDK client before transport. The verifier receives only the site, selected
+model ID, and blocked status. A missing, stale, incomplete or unsuccessful run
+cannot satisfy the evidence requirement. This checks model selection, not
+live delivery, model output, or provider availability.
+
 ## Pre-PR gate
 
 `npm run pre-pr` is the local gate that lives between you and merge.

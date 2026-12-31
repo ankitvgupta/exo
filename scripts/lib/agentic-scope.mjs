@@ -88,7 +88,7 @@ export function readAgenticDiffScope(repoRoot) {
     const diff = (...options) => git("diff", "--no-ext-diff", "--no-textconv", ...options, range);
     const files = diff("--name-only").trim() || "(none)";
     const shortstat = diff("--shortstat").trim() || "(no changes)";
-    const patch = diff("--unified=40") || "(no patch)";
+    const patch = diff("--unified=3") || "(no patch)";
     const readLock = (rev) =>
       git("ls-tree", rev, "--", "package-lock.json").trim()
         ? JSON.parse(git("show", `${rev}:package-lock.json`))

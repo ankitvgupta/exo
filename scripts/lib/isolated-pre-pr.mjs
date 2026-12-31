@@ -85,6 +85,8 @@ const sourcePaths = {
     "scripts/agentic-verify-prompts/feature-brief.md",
     "scripts/lib/agentic-helpers.mjs",
     "scripts/lib/agentic-scope.mjs",
+    "scripts/lib/learner-verifier.mjs",
+    "scripts/lib/learner-observations.mjs",
   ],
   gmail: [
     "tests/real-gmail/cached-mode.spec.ts",

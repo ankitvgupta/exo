@@ -32,6 +32,7 @@ import { fileURLToPath } from "node:url";
 import { execSync } from "node:child_process";
 import { createServer } from "node:net";
 import { query } from "@anthropic-ai/claude-agent-sdk";
+import { learnerVerifier } from "./lib/learner-verifier.mjs";
 import {
   extractFinalJson,
   summarizeToolCalls,
@@ -461,6 +462,7 @@ async function main() {
       : [];
   const dataResolution = resolveDataMode(DATA_MODE_RAW, changedList);
   const dataMode = typeof dataResolution === "string" ? dataResolution : dataResolution.mode;
+  let learnerSelection;
   if (typeof dataResolution === "object") {
     log(`data mode: ${dataResolution.mode} (${dataResolution.reason})`);
   } else {
@@ -489,6 +491,7 @@ async function main() {
       console.log(`\nSKIPPED — see ${REPORT_MD}`);
       process.exit(0);
     }
+    learnerSelection = learnerVerifier(diff, dataMode);
     log(`diff base=${diff.base} ${diff.shortstat}`);
     if (!ATTACH) log(`changed files:\n${diff.files}`);
     const template = loadPrompt("verify-diff");
@@ -586,6 +589,7 @@ async function main() {
         permissionMode: "bypassPermissions",
         allowDangerouslySkipPermissions: true,
         mcpServers: {
+          ...learnerSelection?.servers,
           "chrome-devtools": {
             type: "stdio",
             command: "npx",
@@ -650,6 +654,9 @@ async function main() {
         for (const block of msg.message.content ?? []) {
           if (block.type === "tool_result") {
             const idx = toolIdToIndex.get(block.tool_use_id) ?? "?";
+            if (!block.is_error && Number.isInteger(idx)) {
+              learnerSelection?.recordResult(toolCalls[idx - 1]?.name);
+            }
             if (
               !block.is_error &&
               Number.isInteger(idx) &&
@@ -714,6 +721,7 @@ async function main() {
       raw_final_text: finalText,
     };
 
+    if (report.verdict === "pass") learnerSelection?.requireEvidence();
     writeFileSync(REPORT_JSON, JSON.stringify(report, null, 2));
     writeFileSync(REPORT_MD, renderReportMd(report));
     flushLog();

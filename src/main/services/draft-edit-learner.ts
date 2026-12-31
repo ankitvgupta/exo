@@ -349,7 +349,7 @@ async function matchDraftMemories(
 ): Promise<Array<{ observationIndex: number; matchedDraftMemoryId: string | null }>> {
   const response = await createMessage(
     {
-      model: "claude-sonnet-4-5-20250929",
+      model: "claude-sonnet-4-6",
       max_tokens: 1024,
       messages: [
         {
@@ -428,7 +428,7 @@ export async function filterAgainstPromotedMemories(
 
   const response = await createMessage(
     {
-      model: "claude-sonnet-4-5-20250929",
+      model: "claude-sonnet-4-6",
       max_tokens: 1024,
       messages: [
         {
@@ -532,7 +532,7 @@ export async function consolidateMemoryScopes(
 
   const response = await createMessage(
     {
-      model: "claude-sonnet-4-5-20250929",
+      model: "claude-sonnet-4-6",
       max_tokens: 1024,
       messages: [
         {
